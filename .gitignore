@@ -1,0 +1,29 @@
+# IDE / Editor
+.idea/
+*.iml
+.vscode/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Compiled C/C++ binaries and build artifacts
+*.o
+*.obj
+*.out
+*.exe
+*.dll
+*.so
+*.dylib
+*.a
+*.lib
+*.pdb
+*.ilk
+
+# OS files
+.DS_Store
+Thumbs.db

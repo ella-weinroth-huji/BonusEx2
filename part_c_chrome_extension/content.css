@@ -1,0 +1,198 @@
+/* LangWeave Inline Word Chip & Floating Tooltip Styles */
+
+bdi.langweave-word {
+  display: inline-block;
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-weight: 600;
+  font-size: 0.96em;
+  line-height: 1.25;
+  padding: 1px 6px;
+  margin: 0 1px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: #1e293b;
+  background: rgba(99, 102, 241, 0.11);
+  border-bottom: 2px solid rgba(99, 102, 241, 0.55);
+  transition: background 0.16s ease, transform 0.12s ease, box-shadow 0.16s ease;
+  user-select: text;
+}
+
+bdi.langweave-word:hover {
+  background: rgba(99, 102, 241, 0.22);
+  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.18);
+}
+
+/* Subtle CEFR accent colors */
+bdi.langweave-word[data-level="A1"],
+bdi.langweave-word[data-level="A2"] {
+  background: rgba(16, 185, 129, 0.12);
+  border-bottom-color: rgba(16, 185, 129, 0.65);
+}
+
+bdi.langweave-word[data-level="B1"],
+bdi.langweave-word[data-level="B2"] {
+  background: rgba(59, 130, 246, 0.12);
+  border-bottom-color: rgba(59, 130, 246, 0.65);
+}
+
+bdi.langweave-word[data-level="C1"],
+bdi.langweave-word[data-level="C2"] {
+  background: rgba(168, 85, 247, 0.13);
+  border-bottom-color: rgba(168, 85, 247, 0.68);
+}
+
+/* Highlight words currently boosted by user's personal practice Cache */
+bdi.langweave-word[data-cached="true"] {
+  background: rgba(245, 158, 11, 0.16);
+  border-bottom: 2px dashed #d97706;
+}
+
+/* Dark-mode friendly adaptation */
+@media (prefers-color-scheme: dark) {
+  bdi.langweave-word {
+    color: inherit;
+  }
+}
+
+/* Floating Click Tooltip Card */
+#langweave-tooltip {
+  position: fixed;
+  z-index: 2147483646;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  direction: rtl;
+  text-align: right;
+  font-family: "Segoe UI", "Rubik", "Assistant", system-ui, sans-serif;
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 14px;
+  padding: 14px 15px;
+  box-shadow: 0 18px 38px rgba(2, 6, 23, 0.45);
+  animation: langweaveFadeIn 0.14s ease-out;
+}
+
+@keyframes langweaveFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+#langweave-tooltip .lw-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+#langweave-tooltip .lw-en-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  direction: ltr;
+}
+
+#langweave-tooltip .lw-en-word {
+  font-size: 18px;
+  font-weight: 700;
+  color: #38bdf8;
+  letter-spacing: 0.2px;
+}
+
+#langweave-tooltip .lw-speak-btn {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+  border: none;
+  border-radius: 8px;
+  width: 28px;
+  height: 28px;
+  cursor: pointer;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#langweave-tooltip .lw-speak-btn:hover {
+  background: rgba(56, 189, 248, 0.3);
+}
+
+#langweave-tooltip .lw-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.26);
+  color: #c7d2fe;
+}
+
+#langweave-tooltip .lw-he-meaning {
+  font-size: 16px;
+  font-weight: 600;
+  color: #f1f5f9;
+  margin-bottom: 4px;
+}
+
+#langweave-tooltip .lw-meta {
+  font-size: 12px;
+  color: #94a3b8;
+  margin-bottom: 8px;
+}
+
+#langweave-tooltip .lw-example {
+  direction: ltr;
+  text-align: left;
+  font-size: 12.5px;
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.85);
+  padding: 7px 9px;
+  border-radius: 8px;
+  margin-bottom: 10px;
+}
+
+#langweave-tooltip .lw-actions {
+  display: flex;
+  gap: 7px;
+}
+
+#langweave-tooltip .lw-btn {
+  flex: 1;
+  border: none;
+  border-radius: 8px;
+  padding: 7px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  transition: opacity 0.14s ease, transform 0.1s ease;
+}
+
+#langweave-tooltip .lw-btn:hover {
+  opacity: 0.92;
+}
+
+#langweave-tooltip .lw-btn-cache {
+  background: #f59e0b;
+  color: #0f172a;
+}
+
+#langweave-tooltip .lw-btn-master {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+#langweave-tooltip .lw-status-note {
+  margin-top: 7px;
+  font-size: 11.5px;
+  color: #fcd34d;
+  text-align: center;
+}

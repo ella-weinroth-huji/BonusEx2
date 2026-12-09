@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>LangWeave — כיול למידה</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="top-bar">
+      <div class="brand">
+        <span class="logo-dot">LW</span>
+        <div>
+          <h1>LangWeave</h1>
+          <p class="subtitle">עברית ← אנגלית תוך כדי קריאה</p>
+        </div>
+      </div>
+      <label class="switch" title="הפעל / כבה את התוסף">
+        <input type="checkbox" id="enabledToggle" checked />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <!-- Quick Pace Calibration -->
+    <section class="card">
+      <div class="card-title-row">
+        <span class="card-title">כיול קצב מהיר</span>
+        <span id="calibrationToast" class="toast"></span>
+      </div>
+      <div class="pace-buttons">
+        <button type="button" id="paceSlowerBtn" class="pace-btn">🐢 מהיר מדי</button>
+        <button type="button" id="paceGoodBtn" class="pace-btn pace-good">👌 מדויק לי</button>
+        <button type="button" id="paceFasterBtn" class="pace-btn">🚀 איטי מדי</button>
+      </div>
+    </section>
+
+    <!-- CEFR Level & Sliders -->
+    <section class="card">
+      <div class="field-header">
+        <span class="card-title">רמת אוצר מילים (CEFR)</span>
+        <span id="levelDesc" class="badge">B1 • בינוני</span>
+      </div>
+      <div class="level-pills" id="levelPills">
+        <button type="button" data-level="A1">A1</button>
+        <button type="button" data-level="A2">A2</button>
+        <button type="button" data-level="B1" class="active">B1</button>
+        <button type="button" data-level="B2">B2</button>
+        <button type="button" data-level="C1">C1</button>
+        <button type="button" data-level="C2">C2</button>
+      </div>
+
+      <div class="slider-group">
+        <div class="field-header">
+          <label for="densityRange">אחוז החלפת מילים בעמוד</label>
+          <span id="densityVal" class="val-pill">16%</span>
+        </div>
+        <input type="range" id="densityRange" min="4" max="35" step="1" value="16" />
+      </div>
+
+      <div class="slider-group">
+        <div class="field-header">
+          <label for="contextWeightRange">פוקוס האלגוריתם: רמת מילה ⇄ בהירות הקשר</label>
+          <span id="contextWeightVal" class="val-pill">68% הקשר</span>
+        </div>
+        <input type="range" id="contextWeightRange" min="20" max="90" step="5" value="68" />
+        <div class="range-hints">
+          <span>רמת מילה יבשה</span>
+          <span>הדרגתיות ורמזי הקשר במשפט</span>
+        </div>
+      </div>
+
+      <div class="checkbox-row">
+        <label>
+          <input type="checkbox" id="skipMasteredToggle" />
+          הפסק להחליף מילים שסימנתי "שולט ✓"
+        </label>
+        <button type="button" id="pauseSiteBtn" class="link-btn">השהה באתר זה</button>
+      </div>
+    </section>
+
+    <!-- Personal Practice Cache -->
+    <section class="card cache-card">
+      <div class="field-header">
+        <span class="card-title">ה-Cache האישי שלי לחיזוק</span>
+        <button type="button" id="clearCacheBtn" class="link-btn danger">נקה Cache</button>
+      </div>
+      <p class="cache-hint">מילים שלחצת עליהן בטקסט נשמרות כאן ומשובצות בתדירות מוגברת:</p>
+      <ul id="cacheList" class="cache-list"></ul>
+    </section>
+
+    <!-- Stats Footer -->
+    <footer class="stats-footer">
+      <div>חשיפות היום: <strong id="statExposures">0</strong></div>
+      <div>לחיצות תרגום: <strong id="statClicks">0</strong></div>
+      <div>ב-Cache לחיזוק: <strong id="statCached">0</strong></div>
+    </footer>
+  </div>
+
+  <script src="corpus_15k.js"></script>
+  <script src="dictionary.js"></script>
+  <script src="engine.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

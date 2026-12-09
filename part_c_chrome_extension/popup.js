@@ -1,0 +1,303 @@
+(function () {
+  const { DEFAULT_SETTINGS, applyPaceCalibration } = window.LangWeaveEngine;
+
+  const LEVEL_DESCRIPTIONS = {
+    A1: "A1 • מתחילים (מילים יומיומיות בסיסיות)",
+    A2: "A2 • בסיסי מתקדם (שיחה, לימודים ושגרה)",
+    B1: "B1 • בינוני (חדשות, עבודה והקשר יומיומי)",
+    B2: "B2 • בינוני-גבוה (כלכלה, טכנולוגיה ואקדמיה)",
+    C1: "C1 • מתקדם (עומק, מדיניות וניואנסים)",
+    C2: "C2 • שליטה מלאה (ביטויים עשירים ומדויקים)"
+  };
+
+  const hasChromeStorage =
+    typeof chrome !== "undefined" && chrome.storage && chrome.storage.local;
+
+  let settings = { ...DEFAULT_SETTINGS };
+  let wordCache = {};
+  let stats = { exposuresToday: 0, clicksToday: 0 };
+  let activeHostname = "";
+
+  // DOM references
+  const enabledToggle = document.getElementById("enabledToggle");
+  const paceSlowerBtn = document.getElementById("paceSlowerBtn");
+  const paceGoodBtn = document.getElementById("paceGoodBtn");
+  const paceFasterBtn = document.getElementById("paceFasterBtn");
+  const calibrationToast = document.getElementById("calibrationToast");
+  const levelDesc = document.getElementById("levelDesc");
+  const levelPills = document.getElementById("levelPills");
+  const densityRange = document.getElementById("densityRange");
+  const densityVal = document.getElementById("densityVal");
+  const contextWeightRange = document.getElementById("contextWeightRange");
+  const contextWeightVal = document.getElementById("contextWeightVal");
+  const skipMasteredToggle = document.getElementById("skipMasteredToggle");
+  const pauseSiteBtn = document.getElementById("pauseSiteBtn");
+  const clearCacheBtn = document.getElementById("clearCacheBtn");
+  const cacheList = document.getElementById("cacheList");
+  const statExposures = document.getElementById("statExposures");
+  const statClicks = document.getElementById("statClicks");
+  const statCached = document.getElementById("statCached");
+
+  function showToast(msg) {
+    calibrationToast.textContent = msg;
+    setTimeout(() => {
+      if (calibrationToast.textContent === msg) {
+        calibrationToast.textContent = "";
+      }
+    }, 2400);
+  }
+
+  function saveState(partial) {
+    if (hasChromeStorage) {
+      chrome.storage.local.set(partial);
+    } else {
+      for (const [k, v] of Object.entries(partial)) {
+        localStorage.setItem(`langweave_${k}`, JSON.stringify(v));
+      }
+    }
+  }
+
+  function speakWord(word) {
+    if (!("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(word);
+    u.lang = "en-US";
+    u.rate = 0.92;
+    window.speechSynthesis.speak(u);
+  }
+
+  function renderUI() {
+    enabledToggle.checked = Boolean(settings.enabled);
+    levelDesc.textContent = LEVEL_DESCRIPTIONS[settings.targetLevel] || settings.targetLevel;
+
+    for (const btn of levelPills.querySelectorAll("button")) {
+      btn.classList.toggle("active", btn.dataset.level === settings.targetLevel);
+    }
+
+    const densityPct = Math.round((settings.density || 0.12) * 100);
+    densityRange.value = String(densityPct);
+    densityVal.textContent = `${densityPct}%`;
+
+    const ctxPct = Math.round((settings.contextWeight ?? 0.68) * 100);
+    contextWeightRange.value = String(ctxPct);
+    contextWeightVal.textContent = `${ctxPct}% הקשר`;
+
+    skipMasteredToggle.checked = Boolean(settings.skipMastered);
+
+    if (activeHostname) {
+      const paused = (settings.pausedDomains || []).includes(activeHostname);
+      pauseSiteBtn.textContent = paused ? `חדש פעילות ב-${activeHostname}` : "השהה באתר זה";
+    } else {
+      pauseSiteBtn.style.display = "none";
+    }
+
+    renderCacheList();
+
+    const activeCacheCount = Object.values(wordCache).filter((w) => !w.mastered).length;
+    statExposures.textContent = String(stats.exposuresToday || 0);
+    statClicks.textContent = String(stats.clicksToday || 0);
+    statCached.textContent = String(activeCacheCount);
+  }
+
+  function renderCacheList() {
+    cacheList.innerHTML = "";
+    const entries = Object.values(wordCache).sort((a, b) => {
+      if (Boolean(a.mastered) !== Boolean(b.mastered)) {
+        return a.mastered ? 1 : -1;
+      }
+      return (b.lastClickedAt || 0) - (a.lastClickedAt || 0);
+    });
+
+    if (entries.length === 0) {
+      const li = document.createElement("li");
+      li.className = "empty-cache";
+      li.textContent = "עדיין אין מילים ב-Cache. לחץ על מילה מוחלפת בטקסט כדי לתרגם ולחזק אותה!";
+      cacheList.appendChild(li);
+      return;
+    }
+
+    for (const item of entries) {
+      const li = document.createElement("li");
+      li.className = `cache-item${item.mastered ? " mastered" : ""}`;
+
+      const pair = document.createElement("div");
+      pair.className = "cache-word-pair";
+
+      const enSpan = document.createElement("span");
+      enSpan.className = "cache-en";
+      enSpan.textContent = item.english;
+
+      const heSpan = document.createElement("span");
+      heSpan.className = "cache-he";
+      heSpan.textContent = `(${item.hebrew})`;
+
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "cache-meta";
+      metaSpan.textContent = item.mastered
+        ? "✓ שולט"
+        : `${item.level} • נלחצה ×${item.clicks || 1}`;
+
+      pair.append(enSpan, heSpan, metaSpan);
+
+      const actions = document.createElement("div");
+      actions.className = "cache-actions";
+
+      const speakBtn = document.createElement("button");
+      speakBtn.type = "button";
+      speakBtn.className = "mini-btn";
+      speakBtn.textContent = "🔊";
+      speakBtn.title = "השמע הגייה";
+      speakBtn.addEventListener("click", () => speakWord(item.english));
+
+      const toggleMasterBtn = document.createElement("button");
+      toggleMasterBtn.type = "button";
+      toggleMasterBtn.className = "mini-btn";
+      toggleMasterBtn.textContent = item.mastered ? "↺" : "✓";
+      toggleMasterBtn.title = item.mastered ? "החזר לתרגול" : "סמן כשולט";
+      toggleMasterBtn.addEventListener("click", () => {
+        item.mastered = !item.mastered;
+        if (item.mastered) item.pinned = false;
+        wordCache[item.id] = item;
+        saveState({ wordCache });
+        renderUI();
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "mini-btn";
+      delBtn.textContent = "✕";
+      delBtn.title = "הסר מה-Cache";
+      delBtn.addEventListener("click", () => {
+        delete wordCache[item.id];
+        saveState({ wordCache });
+        renderUI();
+      });
+
+      actions.append(speakBtn, toggleMasterBtn, delBtn);
+      li.append(pair, actions);
+      cacheList.appendChild(li);
+    }
+  }
+
+  // Event handlers
+  enabledToggle.addEventListener("change", () => {
+    settings.enabled = enabledToggle.checked;
+    saveState({ settings });
+    showToast(settings.enabled ? "התוסף פעיל ✓" : "התוסף מושהה");
+  });
+
+  paceSlowerBtn.addEventListener("click", () => {
+    settings = applyPaceCalibration(settings, "slower");
+    saveState({ settings });
+    renderUI();
+    showToast(`הואט ל-${settings.targetLevel} (${Math.round(settings.density * 100)}%)`);
+  });
+
+  paceGoodBtn.addEventListener("click", () => {
+    showToast("מעולה! שומרים על הקצב הנוכחי 👌");
+  });
+
+  paceFasterBtn.addEventListener("click", () => {
+    settings = applyPaceCalibration(settings, "faster");
+    saveState({ settings });
+    renderUI();
+    showToast(`הואץ ל-${settings.targetLevel} (${Math.round(settings.density * 100)}%)`);
+  });
+
+  levelPills.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-level]");
+    if (!btn) return;
+    settings.targetLevel = btn.dataset.level;
+    saveState({ settings });
+    renderUI();
+  });
+
+  let sliderSaveTimer = null;
+  function saveSettingsDebounced() {
+    clearTimeout(sliderSaveTimer);
+    sliderSaveTimer = setTimeout(() => {
+      saveState({ settings });
+    }, 150);
+  }
+
+  densityRange.addEventListener("input", () => {
+    const pct = Number(densityRange.value);
+    densityVal.textContent = `${pct}%`;
+    settings.density = +(pct / 100).toFixed(2);
+    saveSettingsDebounced();
+  });
+
+  contextWeightRange.addEventListener("input", () => {
+    const pct = Number(contextWeightRange.value);
+    contextWeightVal.textContent = `${pct}% הקשר`;
+    settings.contextWeight = +(pct / 100).toFixed(2);
+    saveSettingsDebounced();
+  });
+
+  skipMasteredToggle.addEventListener("change", () => {
+    settings.skipMastered = skipMasteredToggle.checked;
+    saveState({ settings });
+  });
+
+  pauseSiteBtn.addEventListener("click", () => {
+    if (!activeHostname) return;
+    const set = new Set(settings.pausedDomains || []);
+    if (set.has(activeHostname)) {
+      set.delete(activeHostname);
+      showToast("הופעל מחדש באתר זה ✓");
+    } else {
+      set.add(activeHostname);
+      showToast("מושהה באתר זה");
+    }
+    settings.pausedDomains = Array.from(set);
+    saveState({ settings });
+    renderUI();
+  });
+
+  clearCacheBtn.addEventListener("click", () => {
+    wordCache = {};
+    saveState({ wordCache });
+    renderUI();
+    showToast("ה-Cache אופס");
+  });
+
+  // Load active tab hostname + persisted state
+  function loadInitial() {
+    if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.query) {
+      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+        if (tabs && tabs[0] && tabs[0].url) {
+          try {
+            activeHostname = new URL(tabs[0].url).hostname.toLowerCase();
+          } catch (_) {
+            activeHostname = "";
+          }
+        }
+        fetchStorage();
+      });
+    } else {
+      fetchStorage();
+    }
+  }
+
+  function fetchStorage() {
+    if (hasChromeStorage) {
+      chrome.storage.local.get(
+        {
+          settings: DEFAULT_SETTINGS,
+          wordCache: {},
+          stats: { exposuresToday: 0, clicksToday: 0 }
+        },
+        (data) => {
+          settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
+          wordCache = data.wordCache || {};
+          stats = data.stats || stats;
+          renderUI();
+        }
+      );
+    } else {
+      renderUI();
+    }
+  }
+
+  loadInitial();
+})();

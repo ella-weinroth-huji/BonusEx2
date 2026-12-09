@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LangWeave — זירת הדגמה חיה (חדשות + וואטסאפ)</title>
+  <link rel="stylesheet" href="content.css" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", "Rubik", "Assistant", system-ui, sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+      line-height: 1.75;
+    }
+    .demo-banner {
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 14px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.18);
+    }
+    .demo-banner h1 {
+      font-size: 18px;
+      margin: 0;
+      color: #38bdf8;
+    }
+    .demo-banner p {
+      margin: 2px 0 0;
+      font-size: 12.5px;
+      color: #cbd5e1;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .controls select, .controls button, .controls input[type="range"] {
+      font-family: inherit;
+      font-size: 12.5px;
+    }
+    .controls select, .controls button {
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      border-radius: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+    }
+    .controls button:hover {
+      border-color: #38bdf8;
+    }
+    .ctrl-label {
+      font-size: 12px;
+      color: #cbd5e1;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .layout {
+      max-width: 1120px;
+      margin: 24px auto;
+      padding: 0 18px 48px;
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 22px;
+    }
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .panel {
+      background: #ffffff;
+      border-radius: 16px;
+      padding: 22px 24px;
+      box-shadow: 0 6px 24px rgba(15, 23, 42, 0.06);
+      border: 1px solid #e2e8f0;
+    }
+    .tag {
+      display: inline-block;
+      background: #fee2e2;
+      color: #b91c1c;
+      font-weight: 700;
+      font-size: 11.5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      margin-bottom: 8px;
+    }
+    .news-title {
+      font-size: 22px;
+      line-height: 1.35;
+      margin: 4px 0 12px;
+    }
+    .news-article p {
+      margin: 0 0 14px;
+      font-size: 15.5px;
+      color: #1e293b;
+    }
+    /* Simulated WhatsApp Web */
+    .wa-panel {
+      background: #efeae2;
+      padding: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .wa-header {
+      background: #075e54;
+      color: #ffffff;
+      padding: 13px 18px;
+      font-weight: 700;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .wa-header span {
+      font-size: 12px;
+      font-weight: 400;
+      opacity: 0.85;
+    }
+    .wa-messages {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: 460px;
+      overflow-y: auto;
+    }
+    .wa-bubble {
+      max-width: 86%;
+      padding: 9px 13px;
+      border-radius: 12px;
+      font-size: 14.5px;
+      line-height: 1.6;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+      background: #ffffff;
+      align-self: flex-start;
+    }
+    .wa-bubble.me {
+      background: #d9fdd3;
+      align-self: flex-end;
+    }
+    .wa-sender {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #0284c7;
+      margin-bottom: 2px;
+    }
+    .wa-input-bar {
+      background: #f0f2f5;
+      padding: 10px 12px;
+      display: flex;
+      gap: 8px;
+      border-top: 1px solid #d1d5db;
+    }
+    .wa-input-bar input {
+      flex: 1;
+      border: 1px solid #cbd5e1;
+      border-radius: 999px;
+      padding: 8px 14px;
+      font-family: inherit;
+      font-size: 14px;
+      outline: none;
+    }
+    .wa-input-bar button {
+      background: #00a884;
+      color: #ffffff;
+      border: none;
+      border-radius: 999px;
+      padding: 8px 16px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+    }
+  </style>
+</head>
+<body>
+  <div class="demo-banner" data-langweave-ignore="true">
+    <div>
+      <h1>LangWeave — הדגמה אינטראקטיבית חיה</h1>
+      <p>לחצו על כל מילה באנגלית כדי לראות את הפירוש במקור, לשמוע הגייה ולחזק אותה ב-Cache!</p>
+    </div>
+    <div class="controls">
+      <label class="ctrl-label">
+        רמת CEFR:
+        <select id="demoLevel">
+          <option value="A1">A1 (בסיסי)</option>
+          <option value="A2">A2 (בסיסי+)</option>
+          <option value="B1" selected>B1 (בינוני)</option>
+          <option value="B2">B2 (בינוני-גבוה)</option>
+          <option value="C1">C1 (מתקדם)</option>
+          <option value="C2">C2 (שליטה)</option>
+        </select>
+      </label>
+      <label class="ctrl-label">
+        צפיפות:
+        <input type="range" id="demoDensity" min="5" max="25" value="14" />
+        <span id="demoDensityTxt">14%</span>
+      </label>
+      <button type="button" id="demoSlower">🐢 מהיר מדי</button>
+      <button type="button" id="demoFaster">🚀 איטי מדי</button>
+    </div>
+  </div>
+
+  <main class="layout">
+    <!-- Simulated News Site -->
+    <article class="panel news-article">
+      <span class="tag">חדשות הטכנולוגיה והאקדמיה</span>
+      <h2 class="news-title">מחקר חדש באוניברסיטה חושף: למידה בהדרגה מתוך הקשר משפרת שימור אוצר מילים ללא מאמץ</h2>
+      <p>
+        מומחים פרסמו הבוקר חדשות מעניינות עבור סטודנטים: במקום לשנן רשימות בצורה שרירותית לפני מבחן קשה,
+        אפשר לשלב מילים חדשות בצורה חלקה בתוך קריאה יומיומית של כתבה או ספר. כאשר המוח פוגש מילה חדשה בתוך משפט
+        עם הקשר ברור, קל הרבה יותר להבין את המשמעות שלה בלי לעצור את הרצף.
+      </p>
+      <p>
+        לפי השערה מרכזית של המדענים, מדובר בלא פחות מאשר פריצת דרך בתחום החינוך הדיגיטלי. המערכת בוחרת
+        אסטרטגיה חכמה שבה כל החלטה מבוססת על יעילות קוגניטיבית ולא על בחירה מעורפלת. התוצאות הראו שיפור משמעותי
+        כבר אחרי שבוע אחד של ניסיון, עם השפעה חיובית על זיכרון לטווח ארוך.
+      </p>
+      <p>
+        במקביל, הממשלה דנה בתוכנית השקעה רחבה לפיתוח תשתית תחבורה חכמה כדי לצמצם פקקים בכבישים ולהעלות את
+        תדירות קווי האוטובוס בבוקר. כלכלנים מעריכים כי למהלך יהיו השלכות כלכליות רחבות על הכלכלה המקומית ועל
+        הסביבה הירוקה שלנו, וכי שינוי כזה בעולם המודרני הוא כמעט בלתי נמנע.
+      </p>
+    </article>
+
+    <!-- Simulated WhatsApp Web Chat -->
+    <section class="panel wa-panel">
+      <div class="wa-header">
+        <div>קבוצת לימוד — מדעי המחשב 💻☕</div>
+        <span>וואטסאפ ווב • פעיל עכשיו</span>
+      </div>
+      <div class="wa-messages" id="waMessages">
+        <div class="wa-bubble">
+          <div class="wa-sender">נועה</div>
+          בוקר טוב חברים! אני שותה עכשיו כוס קפה חם בבית לפני שאני יוצאת לתחנת אוטובוס, יש היום פקק מטורף בכביש.
+        </div>
+        <div class="wa-bubble me">
+          <div class="wa-sender">אני</div>
+          שלחתי לך הודעה בטלפון! יש לנו פגישה חשובה עם הצוות בשעה עשר כדי למצוא פתרון יצירתי לבעיה בקוד.
+        </div>
+        <div class="wa-bubble">
+          <div class="wa-sender">יואב</div>
+          יש לי רעיון מעולה לפרויקט שלנו! בנינו ממשק אינטואיטיבי שעובד בצורה חלקה וחוסך המון זמן למי שלומד למבחן.
+        </div>
+        <div class="wa-bubble me">
+          <div class="wa-sender">אני</div>
+          איזו הזדמנות מצוינת! אחרי שנסיים את האתגר הזה נזמין אוכל טעים במסעדה ונחזור הביתה לנוח.
+        </div>
+      </div>
+      <form class="wa-input-bar" id="waForm">
+        <input
+          type="text"
+          id="waInput"
+          placeholder="הקלד הודעה בעברית (למשל: שתיתי קפה חם בבוקר ויש לי שאלה חשובה למבחן)..."
+        />
+        <button type="submit">שלח</button>
+      </form>
+    </section>
+  </main>
+
+  <script src="corpus_15k.js"></script>
+  <script src="dictionary.js"></script>
+  <script src="engine.js"></script>
+  <script src="content.js"></script>
+  <script>
+    // Wire up top demo banner controls (works standalone AND alongside extension storage)
+    (function () {
+      const levelSel = document.getElementById("demoLevel");
+      const densitySlider = document.getElementById("demoDensity");
+      const densityTxt = document.getElementById("demoDensityTxt");
+      const slowerBtn = document.getElementById("demoSlower");
+      const fasterBtn = document.getElementById("demoFaster");
+      const waForm = document.getElementById("waForm");
+      const waInput = document.getElementById("waInput");
+      const waMessages = document.getElementById("waMessages");
+
+      function readDemoSettings() {
+        try {
+          const raw = localStorage.getItem("langweave_settings");
+          if (raw) return { ...window.LangWeaveEngine.DEFAULT_SETTINGS, ...JSON.parse(raw) };
+        } catch (_) {}
+        return { ...window.LangWeaveEngine.DEFAULT_SETTINGS, density: 0.14 };
+      }
+
+      function writeDemoSettings(next) {
+        localStorage.setItem("langweave_settings", JSON.stringify(next));
+        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+          chrome.storage.local.set({ settings: next });
+        } else if (window.LangWeaveController) {
+          window.LangWeaveController.refreshFromStorage();
+        }
+        levelSel.value = next.targetLevel;
+        const pct = Math.round(next.density * 100);
+        densitySlider.value = String(pct);
+        densityTxt.textContent = pct + "%";
+      }
+
+      levelSel.addEventListener("change", () => {
+        const cur = readDemoSettings();
+        cur.targetLevel = levelSel.value;
+        writeDemoSettings(cur);
+      });
+
+      densitySlider.addEventListener("input", () => {
+        const cur = readDemoSettings();
+        cur.density = Number(densitySlider.value) / 100;
+        writeDemoSettings(cur);
+      });
+
+      slowerBtn.addEventListener("click", () => {
+        writeDemoSettings(window.LangWeaveEngine.applyPaceCalibration(readDemoSettings(), "slower"));
+      });
+
+      fasterBtn.addEventListener("click", () => {
+        writeDemoSettings(window.LangWeaveEngine.applyPaceCalibration(readDemoSettings(), "faster"));
+      });
+
+      // Live WhatsApp message simulation (tested with MutationObserver!)
+      waForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const text = waInput.value.trim();
+        if (!text) return;
+        const bubble = document.createElement("div");
+        bubble.className = "wa-bubble me";
+        const sender = document.createElement("div");
+        sender.className = "wa-sender";
+        sender.textContent = "אני";
+        bubble.appendChild(sender);
+        bubble.appendChild(document.createTextNode(text));
+        waMessages.appendChild(bubble);
+        waMessages.scrollTop = waMessages.scrollHeight;
+        waInput.value = "";
+      });
+    })();
+  </script>
+</body>
+</html>
