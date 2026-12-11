@@ -100,11 +100,15 @@
 
     if (geminiApiKey) {
       aiDownloadBtn.style.display = "none";
+      const modelLabel =
+        bgStatus && bgStatus.model && bgStatus.model !== "auto"
+          ? bgStatus.model
+          : "Gemini Flash";
       if (lastErr) {
         aiStatus.style.color = "#fca5a5";
-        aiStatus.textContent = `⚠ שגיאת API: ${lastErr.slice(0, 55)}`;
+        aiStatus.textContent = `⚠ שגיאת API: ${lastErr.slice(0, 75)}`;
       } else {
-        aiStatus.textContent = `✓ Gemini API פעיל (Flash-Lite)${countSuffix}`;
+        aiStatus.textContent = `✓ Gemini API פעיל (${modelLabel})${countSuffix}`;
       }
       return;
     }
@@ -352,12 +356,12 @@
 
     if (check && check.ok) {
       aiStatus.style.color = "#6ee7b7";
-      aiStatus.textContent = "✓ המפתח תקין ועובד! (Gemini 2.5 Flash-Lite)";
+      aiStatus.textContent = `✓ המפתח תקין ועובד! (${check.model || "Gemini Flash"})`;
       showToast("המפתח אומת ונשמר ✓");
     } else {
       const errMsg = (check && check.error) || "חיבור נכשל";
       aiStatus.style.color = "#fca5a5";
-      aiStatus.textContent = `⚠ המפתח נכשל: ${errMsg.slice(0, 55)}`;
+      aiStatus.textContent = `⚠ המפתח נכשל: ${errMsg.slice(0, 75)}`;
       showToast("שגיאה בבדיקת המפתח");
     }
   });

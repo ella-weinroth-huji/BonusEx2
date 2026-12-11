@@ -139,10 +139,11 @@
 
   function scheduleBatchPump() {
     if (batchPumpTimer) return;
+    const delay = aiProvider === "gemini-api" ? 60 : 10;
     batchPumpTimer = setTimeout(() => {
       batchPumpTimer = null;
       pumpReviewQueue();
-    }, 65);
+    }, delay);
   }
 
   const reviewObserver =
@@ -255,9 +256,11 @@
   }
 
   function pumpReviewQueue() {
-    const maxConcurrency = aiProvider === "gemini-api" ? 2 : 1;
-    const maxItemsPerBatch = aiProvider === "gemini-api" ? 36 : 10;
-    const timeoutMs = aiProvider === "gemini-api" ? 12000 : 15000;
+    const isApi = aiProvider === "gemini-api";
+    const maxConcurrency = isApi ? 2 : 1;
+    const maxItemsPerBatch = isApi ? 36 : 999;
+    const maxChunksPerBatch = isApi ? 20 : 1;
+    const timeoutMs = isApi ? 12000 : 15000;
     const gen = renderGeneration;
 
     if (reviewQueue.length > 1) {
@@ -283,7 +286,11 @@
       const hintSet = new Set();
       const items = [];
 
-      while (reviewQueue.length > 0 && batchSlots.length < maxItemsPerBatch) {
+      while (
+        reviewQueue.length > 0 &&
+        batchChunks.length < maxChunksPerBatch &&
+        batchSlots.length < maxItemsPerBatch
+      ) {
         const nextChunk = reviewQueue[0];
         if (!nextChunk || !nextChunk.isConnected) {
           reviewQueue.shift();
@@ -529,8 +536,13 @@
         slot.dataset.en = seg.english;
         slot.dataset.nameSuspect = seg.nameSuspect ? "true" : "false";
         if (aiActive) {
-          // Keep original Hebrew visible until the LLM approves/fixes this word (no raw dictionary flashes)
-          slot.classList.add("lw-pending", "lw-show-he");
+          if (aiProvider === "gemini-api" || seg.nameSuspect) {
+            // Cloud API (~0.5s batch) or suspected names: keep Hebrew until verified
+            slot.classList.add("lw-pending", "lw-show-he");
+          } else {
+            // Local Gemini Nano: show regular words immediately (0ms, like original v2) while Nano checks
+            slot.classList.add("lw-pending");
+          }
         }
 
         if (seg.prefix) {
