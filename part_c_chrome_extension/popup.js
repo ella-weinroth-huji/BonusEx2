@@ -40,19 +40,23 @@
   const aiReviewToggle = document.getElementById("aiReviewToggle");
   const aiStatus = document.getElementById("aiStatus");
   const aiDownloadBtn = document.getElementById("aiDownloadBtn");
+  const geminiApiKeyInput = document.getElementById("geminiApiKeyInput");
+  const saveApiKeyBtn = document.getElementById("saveApiKeyBtn");
+  const clearApiKeyBtn = document.getElementById("clearApiKeyBtn");
+  let geminiApiKey = "";
 
-  // v2: Gemini Nano (Chrome built-in Prompt API) status & one-click model download
+  // v2: Gemini API (with user key) or Chrome built-in Prompt API (Gemini Nano)
   const AI_MODEL_OPTIONS = {
     expectedInputs: [{ type: "text", languages: ["en"] }],
     expectedOutputs: [{ type: "text", languages: ["en"] }]
   };
 
   const AI_STATUS_TEXT = {
-    available: "✓ Gemini Nano פעיל",
-    downloadable: "המודל עוד לא הורד",
-    downloading: "מוריד את המודל...",
-    unavailable: "לא זמין במכשיר זה (משתמש במילון בלבד)",
-    unsupported: "דורש Chrome 138 ומעלה (משתמש במילון בלבד)"
+    available: "✓ Gemini Nano פעיל (מקומי)",
+    downloadable: "Gemini Nano עוד לא הורד",
+    downloading: "מוריד את Gemini Nano...",
+    unavailable: "Gemini Nano לא זמין (הזן מפתח API או מילון בלבד)",
+    unsupported: "דורש Chrome 138+ או מפתח Gemini API"
   };
 
   async function getAiAvailability() {
@@ -65,12 +69,20 @@
   }
 
   async function renderAiStatus() {
+    clearApiKeyBtn.style.display = geminiApiKey ? "" : "none";
+    if (!settings.aiReview) {
+      aiStatus.textContent = "כבוי (מילון בלבד, שמות חשודים נשארים בעברית)";
+      aiDownloadBtn.style.display = "none";
+      return;
+    }
+    if (geminiApiKey) {
+      aiStatus.textContent = "✓ Gemini API פעיל (Flash-Lite)";
+      aiDownloadBtn.style.display = "none";
+      return;
+    }
     const availability = await getAiAvailability();
-    aiStatus.textContent = settings.aiReview
-      ? AI_STATUS_TEXT[availability] || availability
-      : "כבוי (מילון בלבד, שמות חשודים נשארים בעברית)";
-    const showDownload =
-      settings.aiReview && (availability === "downloadable" || availability === "downloading");
+    aiStatus.textContent = AI_STATUS_TEXT[availability] || availability;
+    const showDownload = availability === "downloadable" || availability === "downloading";
     aiDownloadBtn.style.display = showDownload ? "" : "none";
   }
 
@@ -284,6 +296,24 @@
     showToast(settings.aiReview ? "בדיקת הקשר הופעלה ✓" : "בדיקת הקשר כובתה");
   });
 
+  saveApiKeyBtn.addEventListener("click", () => {
+    const val = (geminiApiKeyInput.value || "").trim();
+    geminiApiKey = val;
+    settings.aiModelReadyAt = Date.now();
+    saveState({ geminiApiKey, settings });
+    renderAiStatus();
+    showToast(val ? "מפתח Gemini API נשמר ✓" : "מפתח הוסר — חוזר ל-Gemini Nano");
+  });
+
+  clearApiKeyBtn.addEventListener("click", () => {
+    geminiApiKey = "";
+    geminiApiKeyInput.value = "";
+    settings.aiModelReadyAt = Date.now();
+    saveState({ geminiApiKey: "", settings });
+    renderAiStatus();
+    showToast("המפתח נמחק");
+  });
+
   // Model download must start from a user gesture (this click), not from the service worker
   aiDownloadBtn.addEventListener("click", async () => {
     if (typeof LanguageModel === "undefined") return;
@@ -357,12 +387,15 @@
         {
           settings: DEFAULT_SETTINGS,
           wordCache: {},
-          stats: { exposuresToday: 0, clicksToday: 0 }
+          stats: { exposuresToday: 0, clicksToday: 0 },
+          geminiApiKey: ""
         },
         (data) => {
           settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
           wordCache = data.wordCache || {};
           stats = data.stats || stats;
+          geminiApiKey = (data.geminiApiKey || "").trim();
+          geminiApiKeyInput.value = geminiApiKey;
           renderUI();
         }
       );

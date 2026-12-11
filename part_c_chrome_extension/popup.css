@@ -345,3 +345,40 @@ input[type="range"] {
 .stats-footer strong {
   color: #e2e8f0;
 }
+
+/* v2: Gemini API key row */
+.api-key-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.api-key-input {
+  flex: 1;
+  min-width: 0;
+  direction: ltr;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.45);
+  color: inherit;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.mini-action-btn {
+  border: none;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  background: #3b82f6;
+  color: #ffffff;
+  font-family: inherit;
+}
+
+.mini-action-btn:hover {
+  opacity: 0.92;
+}

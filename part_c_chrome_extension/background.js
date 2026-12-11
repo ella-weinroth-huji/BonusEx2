@@ -1,13 +1,18 @@
 /**
- * LangWeave v2 — Background service worker: in-context review with Gemini Nano.
+ * LangWeave v2 — Background service worker: in-context review with Gemini API or Gemini Nano.
  *
- * The content script picks candidate words with the fast dictionary engine, then asks
- * this worker to verify them against the FULL sentence. Gemini Nano (Chrome's built-in
- * Prompt API, runs on-device, no key / no server) answers per word:
- *   keep   — the dictionary translation is right in this context
- *   fix    — real word, but another English sense fits this sentence (returns `en`)
- *   reject — part of a name / place / organization / idiom, or not translatable alone
+ * Priority:
+ *   1. If the user configured a Gemini API key -> calls `gemini-2.5-flash-lite` (fast, strong Hebrew, parallel).
+ *   2. Otherwise -> falls back to Chrome's built-in on-device `LanguageModel` (Gemini Nano).
+ *
+ * For each candidate word in its full Hebrew sentence, returns:
+ *   keep   — dictionary translation fits this context
+ *   fix    — regular word, but another English sense fits better (returns `en`)
+ *   reject — name, place, organization, idiom, or wrong prefix split (e.g. "האלה" -> "goddess")
  */
+const GEMINI_API_MODEL = "gemini-2.5-flash-lite";
+const GEMINI_API_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_API_MODEL}:generateContent`;
+
 const MODEL_OPTIONS = {
   expectedInputs: [{ type: "text", languages: ["en"] }],
   expectedOutputs: [{ type: "text", languages: ["en"] }]
@@ -15,18 +20,24 @@ const MODEL_OPTIONS = {
 
 const SYSTEM_PROMPT = `You review a browser extension that helps Hebrew speakers learn English.
 The extension replaces SOME Hebrew words inside Hebrew text with their English translation.
-A simple dictionary chose the candidate words, so it often makes mistakes.
+A simple dictionary chose the candidate words, so it often makes mistakes (wrong sense, wrong prefix split, or translating names).
 
 For every candidate you get the Hebrew context, the Hebrew word and the proposed English.
 Return one verdict per candidate:
-- "keep": the English is a correct translation of this Hebrew word AS USED in this context.
-- "fix": the Hebrew word is a regular word, but a different English word fits this context better. Put the better English (1-3 words, lowercase unless a proper noun) in "en".
-- "reject": the Hebrew word is part of a person's name, a place, an organization, a brand, a title of a work, part of an idiom that cannot be translated word by word, or you are not sure.
+- "keep": the English is an accurate, natural translation of this Hebrew word AS USED in this exact sentence.
+- "fix": the Hebrew word is a regular translatable word, but a different English word fits this context much better. Put the better English (1-3 words, lowercase unless a proper noun like "Thursday") in "en".
+- "reject": the Hebrew word is part of a person's name, place, organization, Hasidic group/brand, title, idiom/collocation that breaks if translated alone, a function word/pronoun (e.g. "האלה" = "these", NOT "goddess"), or a broken prefix split (e.g. "בפיו" = "in his mouth", NOT "phew"; "מגור" = "from Gur", NOT "puppy").
 
-Hebrew personal names often look like regular words: "מאיר" (Meir, not "illuminating"), "אור" (Or, not "light"),
-"שחר", "טל", "ברק", "כהן", "שמש", "גל", "חיים". Candidates marked "possible_name": true were flagged
-by a heuristic and "name_hints" lists name-like spans found in the text. Use them as hints, but decide from the context:
-reject when the word is used as (part of) a name, keep or fix when it is used as a regular word.`;
+Examples of common mistakes to catch:
+- "מאיר כהן": "מאיר" is a name -> reject (not "illuminating").
+- "השיחות האלה": "האלה" means "these" -> reject (not "goddess").
+- "בפיו של": "בפיו" means "in his mouth" -> reject (not "phew").
+- "האדמו\"רים מגור": "מגור" is a proper name (Gur) -> reject (not "puppy").
+- "אתמול (חמישי)": "חמישי" means "Thursday" -> fix to "Thursday" (not "fifth").
+- "אפשר היה לראות": "לראות" means "see" -> fix to "see" (not "visibility").
+- "מוכר היטב": "מוכר" means "well-known" / "familiar" -> fix to "familiar" (not "selling").
+
+Candidates marked "possible_name": true were flagged by a heuristic and "name_hints" lists name-like spans in the text. Use them as hints, but always decide from the full context.`;
 
 const RESPONSE_SCHEMA = {
   type: "object",
@@ -47,26 +58,56 @@ const RESPONSE_SCHEMA = {
   required: ["results"]
 };
 
-const RESULT_CACHE_LIMIT = 600;
-const resultCache = new Map(); // key -> results (LRU via Map insertion order)
+const RESULT_CACHE_LIMIT = 800;
+const resultCache = new Map(); // key -> { results, provider } (LRU)
 
+let cachedApiKey = null;
 let baseSessionPromise = null;
-let queue = Promise.resolve();
+let nanoQueue = Promise.resolve();
+
+async function getApiKey() {
+  if (cachedApiKey !== null) return cachedApiKey;
+  if (!chrome.storage || !chrome.storage.local) return "";
+  return new Promise((resolve) => {
+    chrome.storage.local.get({ geminiApiKey: "" }, (data) => {
+      cachedApiKey = (data.geminiApiKey || "").trim();
+      resolve(cachedApiKey);
+    });
+  });
+}
+
+if (chrome.storage && chrome.storage.onChanged) {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.geminiApiKey) {
+      cachedApiKey = (changes.geminiApiKey.newValue || "").trim();
+      resultCache.clear();
+    }
+  });
+}
 
 function hasPromptApi() {
   return typeof self.LanguageModel !== "undefined";
 }
 
-async function getAvailability() {
+async function getNanoAvailability() {
   if (!hasPromptApi()) return "unsupported";
   try {
     return await self.LanguageModel.availability(MODEL_OPTIONS);
-  } catch (err) {
+  } catch (_) {
     return "unavailable";
   }
 }
 
-async function getBaseSession() {
+async function getStatus() {
+  const apiKey = await getApiKey();
+  if (apiKey) {
+    return { availability: "available", provider: "gemini-api", model: GEMINI_API_MODEL };
+  }
+  const availability = await getNanoAvailability();
+  return { availability, provider: "gemini-nano" };
+}
+
+async function getBaseNanoSession() {
   if (!baseSessionPromise) {
     baseSessionPromise = self.LanguageModel.create({
       ...MODEL_OPTIONS,
@@ -117,60 +158,109 @@ function normalizeResults(request, parsed) {
     let verdict = r.verdict;
     let en = typeof r.en === "string" ? r.en.trim() : "";
     if (verdict === "fix" && (!en || !/^[A-Za-z][A-Za-z '\-]{0,40}$/.test(en))) {
-      verdict = "keep"; // malformed fix -> fall back to dictionary translation
+      verdict = "reject"; // malformed fix -> stay safely in Hebrew
       en = "";
     }
     if (!["keep", "fix", "reject"].includes(verdict)) continue;
     byIdx.set(r.i, { i: r.i, verdict, en: verdict === "fix" ? en : undefined });
   }
-  // Anything the model forgot: names are rejected (safe), regular words kept
-  return request.items.map(
-    (it) => byIdx.get(it.i) || { i: it.i, verdict: it.possibleName ? "reject" : "keep" }
-  );
+  // Anything the model omitted: reject safely (stay in Hebrew)
+  return request.items.map((it) => byIdx.get(it.i) || { i: it.i, verdict: "reject" });
 }
 
-async function reviewCandidates(request) {
-  const key = JSON.stringify([request.context, request.items.map((it) => [it.he, it.en])]);
-  const cached = cacheGet(key);
-  if (cached) return { ok: true, results: cached, cached: true };
+async function reviewWithGeminiApi(request, apiKey) {
+  const body = {
+    systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+    contents: [{ role: "user", parts: [{ text: buildUserPrompt(request) }] }],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: "application/json",
+      responseSchema: RESPONSE_SCHEMA
+    }
+  };
 
-  const base = await getBaseSession();
-  const session = await base.clone(); // fresh context per request, keeps the system prompt
+  const resp = await fetch(GEMINI_API_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey
+    },
+    body: JSON.stringify(body)
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => "");
+    throw new Error(`gemini-api-${resp.status}: ${errText.slice(0, 160)}`);
+  }
+
+  const data = await resp.json();
+  const raw =
+    data &&
+    data.candidates &&
+    data.candidates[0] &&
+    data.candidates[0].content &&
+    data.candidates[0].content.parts &&
+    data.candidates[0].content.parts[0] &&
+    data.candidates[0].content.parts[0].text;
+
+  if (!raw) throw new Error("gemini-api-empty");
+  return normalizeResults(request, JSON.parse(raw));
+}
+
+async function reviewWithNano(request) {
+  const base = await getBaseNanoSession();
+  const session = await base.clone();
   try {
     const raw = await session.prompt(buildUserPrompt(request), {
       responseConstraint: RESPONSE_SCHEMA
     });
-    const results = normalizeResults(request, JSON.parse(raw));
-    cacheSet(key, results);
-    return { ok: true, results };
+    return normalizeResults(request, JSON.parse(raw));
   } finally {
     session.destroy();
   }
 }
 
-// Gemini Nano runs one prompt at a time; serialize requests from all tabs
-function enqueue(task) {
-  const run = queue.then(task, task);
-  queue = run.catch(() => {});
+function enqueueNano(task) {
+  const run = nanoQueue.then(task, task);
+  nanoQueue = run.catch(() => {});
   return run;
+}
+
+async function reviewCandidates(request) {
+  const apiKey = await getApiKey();
+  const provider = apiKey ? "gemini-api" : "gemini-nano";
+  const key = JSON.stringify([provider, request.context, request.items.map((it) => [it.he, it.en])]);
+
+  const cached = cacheGet(key);
+  if (cached) return { ok: true, results: cached.results, provider: cached.provider, cached: true };
+
+  if (apiKey) {
+    const results = await reviewWithGeminiApi(request, apiKey);
+    cacheSet(key, { results, provider });
+    return { ok: true, results, provider };
+  }
+
+  return enqueueNano(async () => {
+    const availability = await getNanoAvailability();
+    if (availability !== "available") {
+      return { ok: false, error: `model-${availability}` };
+    }
+    const results = await reviewWithNano(request);
+    cacheSet(key, { results, provider });
+    return { ok: true, results, provider };
+  });
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== "string") return false;
 
   if (msg.type === "lw-ai-status") {
-    getAvailability().then((availability) => sendResponse({ availability }));
+    getStatus().then((status) => sendResponse(status));
     return true;
   }
 
   if (msg.type === "lw-review") {
-    enqueue(async () => {
-      const availability = await getAvailability();
-      if (availability !== "available") {
-        return { ok: false, error: `model-${availability}` };
-      }
-      return reviewCandidates(msg.request);
-    })
+    reviewCandidates(msg.request)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: String((err && err.message) || err) }));
     return true;

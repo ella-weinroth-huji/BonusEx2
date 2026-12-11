@@ -115,11 +115,15 @@ def test_v2_gemini_nano_review_and_name_tagging_wiring():
     bg_src = (EXT_DIR / "background.js").read_text(encoding="utf-8")
     assert "LanguageModel" in bg_src
     assert "responseConstraint" in bg_src
+    assert "generativelanguage.googleapis.com" in bg_src
     assert '"lw-review"' in bg_src
+
+    assert "https://generativelanguage.googleapis.com/*" in manifest.get("host_permissions", [])
 
     content_src = (EXT_DIR / "content.js").read_text(encoding="utf-8")
     assert '"lw-review"' in content_src
     assert "IntersectionObserver" in content_src
+    assert '"lw-pending", "lw-show-he"' in content_src
 
     for page in ("popup.html", "demo_page.html"):
         src = (EXT_DIR / page).read_text(encoding="utf-8")

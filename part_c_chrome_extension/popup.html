@@ -78,16 +78,21 @@
       </div>
     </section>
 
-    <!-- v2: In-context review with Gemini Nano -->
+    <!-- v2: In-context review with Gemini API / Gemini Nano -->
     <section class="card">
       <div class="field-header">
-        <span class="card-title">בדיקת הקשר עם Gemini Nano</span>
-        <label class="switch" title="בדוק כל מילה מוחלפת מול המשפט המלא (שמות, רב-משמעות)">
+        <span class="card-title">בדיקת הקשר עם Gemini</span>
+        <label class="switch" title="בדוק כל מילה מול המשפט המלא לפני הצגה">
           <input type="checkbox" id="aiReviewToggle" checked />
           <span class="slider"></span>
         </label>
       </div>
-      <p class="cache-hint">מודל שפה שרץ על המחשב שלך ומוודא שכל תרגום מתאים למשפט, ומונע תרגום של שמות (כמו "מאיר כהן").</p>
+      <p class="cache-hint">מילים נשארות בעברית עד שהמודל מאשר או מתקן אותן בהקשר. מומלץ להזין מפתח Gemini API (חינמי ב-<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">AI Studio</a>) לעברית מדויקת ומהירה; בלי מפתח ירוץ Gemini Nano המקומי.</p>
+      <div class="api-key-row">
+        <input type="password" id="geminiApiKeyInput" class="api-key-input" placeholder="מפתח Gemini API (אופציונלי, AIza...)" autocomplete="off" />
+        <button type="button" id="saveApiKeyBtn" class="mini-action-btn">שמור</button>
+        <button type="button" id="clearApiKeyBtn" class="link-btn danger" style="display: none">מחק</button>
+      </div>
       <div class="checkbox-row">
         <span id="aiStatus" class="badge">בודק זמינות...</span>
         <button type="button" id="aiDownloadBtn" class="link-btn" style="display: none">הורד והפעל את המודל</button>
