@@ -196,3 +196,28 @@ bdi.langweave-word[data-cached="true"] {
   color: #fcd34d;
   text-align: center;
 }
+
+/* ---- v2: word slots (English chip <-> original Hebrew) & Gemini Nano review states ---- */
+span.langweave-slot > .lw-he-part {
+  display: none;
+}
+
+span.langweave-slot.lw-show-he > .lw-en-part {
+  display: none;
+}
+
+span.langweave-slot.lw-show-he > .lw-he-part {
+  display: inline;
+}
+
+/* Waiting for the in-context check: a faint dotted hint, no layout shift */
+span.langweave-slot.lw-pending > bdi.langweave-word {
+  opacity: 0.72;
+  border-bottom-style: dotted;
+}
+
+#langweave-tooltip .lw-ai-note {
+  font-size: 11.5px;
+  color: #a5f3fc;
+  margin: -4px 0 8px;
+}

@@ -6,8 +6,16 @@
 (function (root) {
   const { CEFR_LEVELS, BLOCKED_SURFACE_FORMS, LEXICON } = root.LangWeaveDictionary;
 
+  const NAMES = root.LangWeaveNames || {
+    FIRST_NAMES: new Set(),
+    SURNAMES: new Set(),
+    PERSON_TITLES: new Set(),
+    FUNCTION_WORDS: new Set()
+  };
+
   const DEFAULT_SETTINGS = {
     enabled: true,
+    aiReview: true,         // v2: review chosen words in context with Gemini Nano (on-device)
     targetLevel: "B2",      // A1..C2
     density: 0.16,          // Target fraction of words (0.04..0.35)
     contextWeight: 0.55,    // Balance between context clues and strict CEFR level match
@@ -100,6 +108,83 @@
       }
     }
     return out;
+  }
+
+  // Prefixes a personal name can carry ("למאיר", "ומאיר", "שמאיר"...). No "ה" — names don't take it.
+  const NAME_PREFIXES = ["וש", "ול", "וב", "ומ", "וכ", "ו", "ל", "ב", "מ", "ש", "כ"];
+
+  function nameVariants(word) {
+    const out = [word];
+    for (const p of NAME_PREFIXES) {
+      if (word.length - p.length >= 2 && word.startsWith(p)) out.push(word.slice(p.length));
+    }
+    return out;
+  }
+
+  function inNameSet(set, word) {
+    if (!word) return false;
+    return nameVariants(word).some((v) => set.has(v));
+  }
+
+  /**
+   * v2: Detect words that are probably part of a person's name ("מאיר כהן", "השר כהן", "יוסי מאיר").
+   * Returns the suspected word indices (with a reason) and the full name spans found in the text,
+   * so the LLM can be told about ALL names in the paragraph, not only the translated words.
+   */
+  function detectNameSuspects(words) {
+    const n = words.length;
+    const isFirst = (i) => i >= 0 && i < n && inNameSet(NAMES.FIRST_NAMES, words[i]);
+    const isSur = (i) => i >= 0 && i < n && inNameSet(NAMES.SURNAMES, words[i]);
+    const isTitle = (i) =>
+      i >= 0 && i < n && (NAMES.PERSON_TITLES.has(words[i]) ||
+        (words[i].startsWith("ו") && NAMES.PERSON_TITLES.has(words[i].slice(1))));
+    const isFunc = (i) => i >= 0 && i < n && NAMES.FUNCTION_WORDS.has(words[i]);
+    const isUnknownWord = (i) =>
+      i >= 0 && i < n && words[i].length >= 2 && !isFunc(i) && !isTitle(i) &&
+      !matchSingleHebrewToken(words[i]);
+
+    const suspects = new Map();   // wordIdx -> reason
+    const nameWords = new Set();  // every word that belongs to a detected name span
+
+    for (let i = 0; i < n; i++) {
+      const first = isFirst(i);
+      const sur = isSur(i);
+      if (!first && !sur) continue;
+
+      let reason = null;
+      if (first && (isSur(i + 1) || isFirst(i + 1))) {
+        reason = `שם פרטי לפני שם משפחה ("${words[i]} ${words[i + 1]}")`;
+        nameWords.add(i + 1);
+      } else if (isTitle(i - 1)) {
+        reason = `מופיע אחרי תואר ("${words[i - 1]}")`;
+      } else if (sur && isFirst(i - 1)) {
+        reason = `שם משפחה אחרי שם פרטי ("${words[i - 1]} ${words[i]}")`;
+        nameWords.add(i - 1);
+      } else if (first && isUnknownWord(i + 1)) {
+        reason = `שם פרטי לפני מילה לא מוכרת (אולי שם משפחה: "${words[i + 1]}")`;
+        nameWords.add(i + 1);
+      }
+
+      if (reason) {
+        suspects.set(i, reason);
+        nameWords.add(i);
+      }
+    }
+
+    // Collect contiguous name spans (e.g. "מאיר כהן", "יוסי בן דוד") as hints for the LLM
+    const spans = [];
+    const sorted = Array.from(nameWords).sort((a, b) => a - b);
+    let run = [];
+    for (const idx of sorted) {
+      if (run.length && idx !== run[run.length - 1] + 1) {
+        spans.push(run.map((k) => words[k]).join(" "));
+        run = [];
+      }
+      run.push(idx);
+    }
+    if (run.length) spans.push(run.map((k) => words[k]).join(" "));
+
+    return { suspects, spans: Array.from(new Set(spans)) };
   }
 
   /**
@@ -284,12 +369,26 @@
       return { segments: [{ type: "text", value: text }], replacedCount: 0 };
     }
 
+    // v2: mark (do NOT drop) candidates that look like parts of a person's name
+    const nameInfo = detectNameSuspects(normalizedHebrewWords);
+    for (const cand of candidates) {
+      for (let k = cand.startWordIdx; k <= cand.endWordIdx; k++) {
+        if (nameInfo.suspects.has(k)) {
+          cand.nameSuspect = true;
+          cand.nameReason = nameInfo.suspects.get(k);
+          break;
+        }
+      }
+    }
+
     // Score candidates with CEFR Band Fit + Context Clarity + Cache Boost - Page Repetition Penalty
     const wCtx = Math.max(0, Math.min(1, Number(settings.contextWeight)));
     const scoredCandidates = [];
 
     for (let c = 0; c < candidates.length; c++) {
       const cand = candidates[c];
+      // Without an LLM to verify, suspected names are skipped so another word can take the slot
+      if (cand.nameSuspect && settings.blockNameSuspects) continue;
       const id = cand.entry.id;
       const cacheRecord = wordCache[id] || null;
       const isMastered = Boolean(cacheRecord && cacheRecord.mastered);
@@ -415,7 +514,9 @@
         contextScore: Math.round(sel.contextScore * 100),
         totalScore: Math.round(sel.totalScore * 100),
         contextReason: sel.contextReason,
-        isCachedForPractice: sel.isCachedForPractice
+        isCachedForPractice: sel.isCachedForPractice,
+        nameSuspect: Boolean(sel.nameSuspect),
+        nameReason: sel.nameReason || ""
       });
 
       if (trailPunct) segments.push({ type: "text", value: trailPunct });
@@ -429,7 +530,7 @@
       });
     }
 
-    return { segments, replacedCount: chosen.length };
+    return { segments, replacedCount: chosen.length, nameHints: nameInfo.spans };
   }
 
   function applyPaceCalibration(currentSettings, direction) {
@@ -465,6 +566,7 @@
     matchSingleHebrewToken,
     computeContextClarity,
     computeCefrFit,
+    detectNameSuspects,
     planTextReplacements,
     applyPaceCalibration
   };

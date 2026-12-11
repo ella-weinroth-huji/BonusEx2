@@ -37,6 +37,42 @@
   const statExposures = document.getElementById("statExposures");
   const statClicks = document.getElementById("statClicks");
   const statCached = document.getElementById("statCached");
+  const aiReviewToggle = document.getElementById("aiReviewToggle");
+  const aiStatus = document.getElementById("aiStatus");
+  const aiDownloadBtn = document.getElementById("aiDownloadBtn");
+
+  // v2: Gemini Nano (Chrome built-in Prompt API) status & one-click model download
+  const AI_MODEL_OPTIONS = {
+    expectedInputs: [{ type: "text", languages: ["en"] }],
+    expectedOutputs: [{ type: "text", languages: ["en"] }]
+  };
+
+  const AI_STATUS_TEXT = {
+    available: "✓ Gemini Nano פעיל",
+    downloadable: "המודל עוד לא הורד",
+    downloading: "מוריד את המודל...",
+    unavailable: "לא זמין במכשיר זה (משתמש במילון בלבד)",
+    unsupported: "דורש Chrome 138 ומעלה (משתמש במילון בלבד)"
+  };
+
+  async function getAiAvailability() {
+    if (typeof LanguageModel === "undefined") return "unsupported";
+    try {
+      return await LanguageModel.availability(AI_MODEL_OPTIONS);
+    } catch (_) {
+      return "unavailable";
+    }
+  }
+
+  async function renderAiStatus() {
+    const availability = await getAiAvailability();
+    aiStatus.textContent = settings.aiReview
+      ? AI_STATUS_TEXT[availability] || availability
+      : "כבוי (מילון בלבד, שמות חשודים נשארים בעברית)";
+    const showDownload =
+      settings.aiReview && (availability === "downloadable" || availability === "downloading");
+    aiDownloadBtn.style.display = showDownload ? "" : "none";
+  }
 
   function showToast(msg) {
     calibrationToast.textContent = msg;
@@ -83,6 +119,8 @@
     contextWeightVal.textContent = `${ctxPct}% הקשר`;
 
     skipMasteredToggle.checked = Boolean(settings.skipMastered);
+    aiReviewToggle.checked = settings.aiReview !== false;
+    renderAiStatus();
 
     if (activeHostname) {
       const paused = (settings.pausedDomains || []).includes(activeHostname);
@@ -237,6 +275,40 @@
   skipMasteredToggle.addEventListener("change", () => {
     settings.skipMastered = skipMasteredToggle.checked;
     saveState({ settings });
+  });
+
+  aiReviewToggle.addEventListener("change", () => {
+    settings.aiReview = aiReviewToggle.checked;
+    saveState({ settings });
+    renderAiStatus();
+    showToast(settings.aiReview ? "בדיקת הקשר הופעלה ✓" : "בדיקת הקשר כובתה");
+  });
+
+  // Model download must start from a user gesture (this click), not from the service worker
+  aiDownloadBtn.addEventListener("click", async () => {
+    if (typeof LanguageModel === "undefined") return;
+    aiDownloadBtn.disabled = true;
+    aiStatus.textContent = "מוריד את המודל... 0%";
+    try {
+      const session = await LanguageModel.create({
+        ...AI_MODEL_OPTIONS,
+        monitor(m) {
+          m.addEventListener("downloadprogress", (e) => {
+            aiStatus.textContent = `מוריד את המודל... ${Math.round(e.loaded * 100)}%`;
+          });
+        }
+      });
+      session.destroy();
+      showToast("Gemini Nano מוכן ✓");
+      // Re-render open pages so they start using the model (a changed value fires storage.onChanged)
+      settings.aiModelReadyAt = Date.now();
+      saveState({ settings });
+    } catch (err) {
+      aiStatus.textContent = `ההורדה נכשלה: ${(err && err.message) || err}`;
+    } finally {
+      aiDownloadBtn.disabled = false;
+      renderAiStatus();
+    }
   });
 
   pauseSiteBtn.addEventListener("click", () => {

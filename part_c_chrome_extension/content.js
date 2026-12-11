@@ -88,6 +88,181 @@
   let isApplyingDomChanges = false;
   let renderGeneration = 0;
 
+  // ---- v2: in-context review with Gemini Nano (via background service worker) ----
+  const hasRuntime =
+    typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function";
+  let aiAvailability = "unknown"; // unsupported | unavailable | downloadable | downloading | available
+  let aiActive = false;            // settings.aiReview && model available
+  const chunkReviewData = new WeakMap(); // chunk -> { nameHints }
+  let reviewQueue = [];
+  let reviewInFlight = false;
+  const REVIEW_CONTEXT_MAX = 700;
+
+  function sendRuntimeMessage(msg, timeoutMs) {
+    return new Promise((resolve) => {
+      if (!hasRuntime) return resolve(null);
+      let done = false;
+      const timer = setTimeout(() => {
+        if (!done) { done = true; resolve(null); }
+      }, timeoutMs);
+      try {
+        chrome.runtime.sendMessage(msg, (res) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          void chrome.runtime.lastError; // e.g. extension reloaded
+          resolve(res || null);
+        });
+      } catch (_) {
+        done = true;
+        clearTimeout(timer);
+        resolve(null);
+      }
+    });
+  }
+
+  async function refreshAiState() {
+    if (!currentSettings.aiReview || !hasRuntime) {
+      aiActive = false;
+      return;
+    }
+    const res = await sendRuntimeMessage({ type: "lw-ai-status" }, 2500);
+    aiAvailability = (res && res.availability) || "unsupported";
+    aiActive = aiAvailability === "available";
+  }
+
+  const reviewObserver =
+    "IntersectionObserver" in window
+      ? new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              reviewObserver.unobserve(entry.target);
+              reviewQueue.push(entry.target);
+            }
+            pumpReviewQueue();
+          },
+          { rootMargin: "600px 0px" } // review a bit before the text scrolls into view
+        )
+      : null;
+
+  function scheduleChunkReview(chunk) {
+    if (reviewObserver) {
+      reviewObserver.observe(chunk);
+    } else {
+      reviewQueue.push(chunk);
+      pumpReviewQueue();
+    }
+  }
+
+  /** Readable context for the LLM: the surrounding block's ORIGINAL Hebrew text. */
+  function getReviewContext(chunk) {
+    const original = chunk.getAttribute("data-lw-original") || "";
+    const block =
+      chunk.closest("p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, figcaption, dd") ||
+      chunk.parentElement;
+    let text = original;
+    if (block) {
+      const clone = block.cloneNode(true);
+      for (const c of clone.querySelectorAll("span.langweave-chunk")) {
+        c.replaceWith(document.createTextNode(c.getAttribute("data-lw-original") || ""));
+      }
+      text = clone.textContent || original;
+    }
+    text = text.replace(/\s+/g, " ").trim();
+    if (text.length > REVIEW_CONTEXT_MAX) {
+      const at = Math.max(0, text.indexOf(original.replace(/\s+/g, " ").trim()));
+      const start = Math.max(0, at - 250);
+      text = text.slice(start, start + REVIEW_CONTEXT_MAX);
+    }
+    return text;
+  }
+
+  function setSlotState(slot, showHebrew) {
+    slot.classList.toggle("lw-show-he", showHebrew);
+    slot.classList.remove("lw-pending");
+  }
+
+  function applyReviewResults(slots, results) {
+    isApplyingDomChanges = true;
+    try {
+      for (const r of results) {
+        const slot = slots[r.i];
+        if (!slot) continue;
+        const chip = slot.querySelector("bdi.langweave-word");
+        if (r.verdict === "reject") {
+          slot.classList.add("lw-rejected");
+          setSlotState(slot, true);
+        } else {
+          if (r.verdict === "fix" && r.en && chip) {
+            chip.textContent = r.en;
+            chip.dataset.english = r.en;
+          }
+          if (chip) chip.dataset.aiVerdict = r.verdict;
+          setSlotState(slot, false);
+        }
+      }
+    } finally {
+      isApplyingDomChanges = false;
+    }
+  }
+
+  function finalizeWithoutAi(slots) {
+    // No verdict: suspected names stay in Hebrew, regular words keep the dictionary translation
+    isApplyingDomChanges = true;
+    try {
+      for (const slot of slots) {
+        if (slot.classList.contains("lw-pending")) setSlotState(slot, true);
+      }
+    } finally {
+      isApplyingDomChanges = false;
+    }
+  }
+
+  async function pumpReviewQueue() {
+    if (reviewInFlight) return;
+    const gen = renderGeneration;
+    while (reviewQueue.length > 0) {
+      const chunk = reviewQueue.shift();
+      if (!chunk || !chunk.isConnected) continue;
+      const data = chunkReviewData.get(chunk);
+      const slots = Array.from(chunk.querySelectorAll("span.langweave-slot"));
+      if (!data || slots.length === 0) continue;
+
+      if (!aiActive) {
+        finalizeWithoutAi(slots);
+        continue;
+      }
+
+      const request = {
+        context: getReviewContext(chunk),
+        nameHints: data.nameHints,
+        items: slots.map((slot, i) => ({
+          i,
+          he: slot.dataset.he,
+          en: slot.dataset.en,
+          possibleName: slot.dataset.nameSuspect === "true"
+        }))
+      };
+
+      reviewInFlight = true;
+      chunk.classList.add("lw-reviewing");
+      const res = await sendRuntimeMessage({ type: "lw-review", request }, 30000);
+      if (gen !== renderGeneration) return; // page was re-rendered meanwhile
+      reviewInFlight = false;
+      chunk.classList.remove("lw-reviewing");
+
+      if (res && res.ok && Array.isArray(res.results)) {
+        applyReviewResults(slots, res.results);
+      } else {
+        finalizeWithoutAi(slots);
+        if (res && typeof res.error === "string" && res.error.startsWith("model-")) {
+          aiActive = false; // model went away; stop sending for this page
+        }
+      }
+    }
+  }
+
   function isCurrentSitePaused() {
     const host = (location.hostname || "").toLowerCase();
     if (!host) return false;
@@ -180,7 +355,7 @@
         const originalText = textNode.nodeValue;
         const plan = planTextReplacements(
           originalText,
-          currentSettings,
+          { ...currentSettings, blockNameSuspects: !aiActive },
           wordCache,
           pageWordCounts
         );
@@ -188,6 +363,10 @@
         if (plan.replacedCount > 0) {
           const chunk = buildChunkElement(originalText, plan);
           textNode.parentNode.replaceChild(chunk, textNode);
+          if (aiActive) {
+            chunkReviewData.set(chunk, { nameHints: plan.nameHints || [] });
+            scheduleChunkReview(chunk);
+          }
           pendingExposureDelta += plan.replacedCount;
           for (let i = 0; i < plan.segments.length; i++) {
             const seg = plan.segments[i];
@@ -245,11 +424,32 @@
 
     for (let i = 0; i < plan.segments.length; i++) {
       const seg = plan.segments[i];
+      const next = plan.segments[i + 1];
       if (seg.type === "text") {
+        // The "ה-" prefix segment is rendered inside the word slot (so a rejected word restores cleanly)
+        if (next && next.type === "word" && next.prefix && seg.value === `${next.prefix}-`) continue;
         wrapper.appendChild(document.createTextNode(seg.value));
       } else if (seg.type === "word") {
+        const slot = document.createElement("span");
+        slot.className = "langweave-slot";
+        slot.dataset.he = seg.originalHebrew;
+        slot.dataset.en = seg.english;
+        slot.dataset.nameSuspect = seg.nameSuspect ? "true" : "false";
+        if (aiActive) {
+          slot.classList.add("lw-pending");
+          // Suspected names wait in Hebrew until Gemini Nano confirms they are regular words
+          if (seg.nameSuspect) slot.classList.add("lw-show-he");
+        }
+
+        if (seg.prefix) {
+          const pre = document.createElement("span");
+          pre.className = "lw-en-part";
+          pre.textContent = `${seg.prefix}-`;
+          slot.appendChild(pre);
+        }
+
         const chip = document.createElement("bdi");
-        chip.className = "langweave-word";
+        chip.className = "langweave-word lw-en-part";
         chip.setAttribute("dir", "ltr");
         chip.textContent = seg.english;
         chip.dataset.wordId = seg.id;
@@ -262,8 +462,16 @@
         chip.dataset.contextScore = String(seg.contextScore);
         chip.dataset.contextReason = seg.contextReason || "";
         chip.dataset.cached = seg.isCachedForPractice ? "true" : "false";
+        chip.dataset.nameReason = seg.nameReason || "";
         chip.title = `לחץ לתרגום (${seg.level})`;
-        wrapper.appendChild(chip);
+        slot.appendChild(chip);
+
+        const he = document.createElement("span");
+        he.className = "lw-he-part";
+        he.textContent = seg.originalHebrew;
+        slot.appendChild(he);
+
+        wrapper.appendChild(slot);
       }
     }
     return wrapper;
@@ -289,6 +497,9 @@
   function rerenderFullPage() {
     renderGeneration++;
     nodeQueue = [];
+    reviewQueue = [];
+    reviewInFlight = false;
+    if (reviewObserver) reviewObserver.disconnect();
     pendingMutationRoots.clear();
     processedTextNodes = new WeakSet();
     pageWordCounts = new Map();
@@ -367,6 +578,7 @@
       </div>
       <div class="lw-he-meaning"></div>
       <div class="lw-meta"></div>
+      <div class="lw-ai-note"></div>
       <div class="lw-example"></div>
       <div class="lw-actions">
         <button type="button" class="lw-btn lw-btn-cache">📌 חזק לי ב-Cache</button>
@@ -378,6 +590,15 @@
     tip.querySelector(".lw-en-word").textContent = data.english;
     tip.querySelector(".lw-he-meaning").textContent = `פירוש במקור: "${data.originalHebrew}"`;
     tip.querySelector(".lw-meta").textContent = `${data.contextReason} (בהירות הקשר: ${data.contextScore}%)`;
+
+    const aiEl = tip.querySelector(".lw-ai-note");
+    if (data.aiVerdict === "keep") {
+      aiEl.textContent = "✓ אומת בהקשר המשפט ע״י Gemini Nano";
+    } else if (data.aiVerdict === "fix") {
+      aiEl.textContent = "✎ התרגום תוקן לפי הקשר המשפט ע״י Gemini Nano";
+    } else {
+      aiEl.style.display = "none";
+    }
 
     const exEl = tip.querySelector(".lw-example");
     if (data.example) {
@@ -496,10 +717,12 @@
         wordCache = data.wordCache || {};
         stats = data.stats || { exposuresToday: 0, clicksToday: 0 };
 
-        if (document.body) {
-          collectTextNodes(document.body);
-          observer.observe(document.body, { childList: true, subtree: true });
-        }
+        refreshAiState().then(() => {
+          if (document.body) {
+            collectTextNodes(document.body);
+            observer.observe(document.body, { childList: true, subtree: true });
+          }
+        });
       }
     );
   }
@@ -519,7 +742,7 @@
         stats = changes.stats.newValue || stats;
       }
       if (shouldRerender) {
-        rerenderFullPage();
+        refreshAiState().then(rerenderFullPage);
       }
     });
   }
@@ -532,7 +755,7 @@
           currentSettings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
           wordCache = data.wordCache || {};
           stats = data.stats || stats;
-          rerenderFullPage();
+          refreshAiState().then(rerenderFullPage);
         }
       );
     }
