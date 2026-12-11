@@ -37,36 +37,54 @@
     "LINK"
   ]);
 
+  function isExtensionAlive() {
+    try {
+      return typeof chrome !== "undefined" && Boolean(chrome.runtime && chrome.runtime.id);
+    } catch (_) {
+      return false;
+    }
+  }
+
   const Storage = {
-    hasChromeStorage:
-      typeof chrome !== "undefined" && chrome.storage && chrome.storage.local,
+    get hasChromeStorage() {
+      return isExtensionAlive() && Boolean(chrome.storage && chrome.storage.local);
+    },
 
     get(defaults, callback) {
       if (this.hasChromeStorage) {
-        chrome.storage.local.get(defaults, callback);
-      } else {
-        const out = { ...defaults };
-        for (const key of Object.keys(defaults)) {
-          try {
-            const raw = localStorage.getItem(`langweave_${key}`);
-            if (raw !== null) out[key] = JSON.parse(raw);
-          } catch (_) {}
-        }
-        callback(out);
+        try {
+          chrome.storage.local.get(defaults, (res) => {
+            if (!isExtensionAlive()) return;
+            callback(res);
+          });
+          return;
+        } catch (_) {}
       }
+      if (typeof chrome !== "undefined" && chrome.storage) return; // invalidated extension context
+      const out = { ...defaults };
+      for (const key of Object.keys(defaults)) {
+        try {
+          const raw = localStorage.getItem(`langweave_${key}`);
+          if (raw !== null) out[key] = JSON.parse(raw);
+        } catch (_) {}
+      }
+      callback(out);
     },
 
     set(obj, callback) {
       if (this.hasChromeStorage) {
-        chrome.storage.local.set(obj, callback || (() => {}));
-      } else {
-        for (const [key, val] of Object.entries(obj)) {
-          try {
-            localStorage.setItem(`langweave_${key}`, JSON.stringify(val));
-          } catch (_) {}
-        }
-        if (callback) callback();
+        try {
+          chrome.storage.local.set(obj, callback || (() => {}));
+          return;
+        } catch (_) {}
       }
+      if (typeof chrome !== "undefined" && chrome.storage) return; // invalidated extension context
+      for (const [key, val] of Object.entries(obj)) {
+        try {
+          localStorage.setItem(`langweave_${key}`, JSON.stringify(val));
+        } catch (_) {}
+      }
+      if (callback) callback();
     }
   };
 
@@ -103,7 +121,7 @@
 
   function sendRuntimeMessage(msg, timeoutMs) {
     return new Promise((resolve) => {
-      if (!hasRuntime) return resolve(null);
+      if (!hasRuntime || !isExtensionAlive()) return resolve(null);
       let done = false;
       const timer = setTimeout(() => {
         if (!done) { done = true; resolve(null); }
