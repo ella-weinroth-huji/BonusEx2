@@ -116,7 +116,8 @@ def test_v2_gemini_nano_review_and_name_tagging_wiring():
     assert "LanguageModel" in bg_src
     assert "responseConstraint" in bg_src
     assert "generativelanguage.googleapis.com" in bg_src
-    assert '"lw-review"' in bg_src
+    assert '"lw-review"' in bg_src and '"lw-review-batch"' in bg_src
+    assert "thinkingBudget" in bg_src
 
     assert "https://generativelanguage.googleapis.com/*" in manifest.get("host_permissions", [])
 

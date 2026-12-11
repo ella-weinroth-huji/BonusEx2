@@ -68,20 +68,54 @@
     }
   }
 
+  function sendBgMessage(msg) {
+    return new Promise((resolve) => {
+      if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) {
+        return resolve(null);
+      }
+      try {
+        chrome.runtime.sendMessage(msg, (res) => {
+          void chrome.runtime.lastError;
+          resolve(res || null);
+        });
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
   async function renderAiStatus() {
     clearApiKeyBtn.style.display = geminiApiKey ? "" : "none";
+    aiStatus.style.color = "";
     if (!settings.aiReview) {
       aiStatus.textContent = "כבוי (מילון בלבד, שמות חשודים נשארים בעברית)";
       aiDownloadBtn.style.display = "none";
       return;
     }
+
+    const bgStatus = await sendBgMessage({ type: "lw-ai-status" });
+    const lastErr = (bgStatus && bgStatus.lastError) || "";
+    const count = (bgStatus && bgStatus.reviewedWordsCount) || 0;
+    const countSuffix = count > 0 ? ` • אומתו ${count} מילים` : "";
+
     if (geminiApiKey) {
-      aiStatus.textContent = "✓ Gemini API פעיל (Flash-Lite)";
       aiDownloadBtn.style.display = "none";
+      if (lastErr) {
+        aiStatus.style.color = "#fca5a5";
+        aiStatus.textContent = `⚠ שגיאת API: ${lastErr.slice(0, 55)}`;
+      } else {
+        aiStatus.textContent = `✓ Gemini API פעיל (Flash-Lite)${countSuffix}`;
+      }
       return;
     }
-    const availability = await getAiAvailability();
-    aiStatus.textContent = AI_STATUS_TEXT[availability] || availability;
+
+    const availability = (bgStatus && bgStatus.availability) || (await getAiAvailability());
+    if (lastErr && availability === "available") {
+      aiStatus.style.color = "#fcd34d";
+      aiStatus.textContent = `⚠ Nano נכשל בעברית (${lastErr.slice(0, 38)}) — מומלץ מפתח API`;
+    } else {
+      aiStatus.textContent = (AI_STATUS_TEXT[availability] || availability) + countSuffix;
+    }
     const showDownload = availability === "downloadable" || availability === "downloading";
     aiDownloadBtn.style.display = showDownload ? "" : "none";
   }
@@ -296,13 +330,36 @@
     showToast(settings.aiReview ? "בדיקת הקשר הופעלה ✓" : "בדיקת הקשר כובתה");
   });
 
-  saveApiKeyBtn.addEventListener("click", () => {
+  saveApiKeyBtn.addEventListener("click", async () => {
     const val = (geminiApiKeyInput.value || "").trim();
     geminiApiKey = val;
+    if (!val) {
+      settings.aiModelReadyAt = Date.now();
+      saveState({ geminiApiKey: "", settings });
+      renderAiStatus();
+      showToast("מפתח הוסר — חוזר ל-Gemini Nano");
+      return;
+    }
+
+    saveApiKeyBtn.disabled = true;
+    aiStatus.style.color = "";
+    aiStatus.textContent = "בודק את המפתח מול Gemini API...";
+    const check = await sendBgMessage({ type: "lw-test-api-key", apiKey: val });
+    saveApiKeyBtn.disabled = false;
+
     settings.aiModelReadyAt = Date.now();
-    saveState({ geminiApiKey, settings });
-    renderAiStatus();
-    showToast(val ? "מפתח Gemini API נשמר ✓" : "מפתח הוסר — חוזר ל-Gemini Nano");
+    saveState({ geminiApiKey: val, settings });
+
+    if (check && check.ok) {
+      aiStatus.style.color = "#6ee7b7";
+      aiStatus.textContent = "✓ המפתח תקין ועובד! (Gemini 2.5 Flash-Lite)";
+      showToast("המפתח אומת ונשמר ✓");
+    } else {
+      const errMsg = (check && check.error) || "חיבור נכשל";
+      aiStatus.style.color = "#fca5a5";
+      aiStatus.textContent = `⚠ המפתח נכשל: ${errMsg.slice(0, 55)}`;
+      showToast("שגיאה בבדיקת המפתח");
+    }
   });
 
   clearApiKeyBtn.addEventListener("click", () => {

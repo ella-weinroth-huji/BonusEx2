@@ -1,14 +1,6 @@
 /**
- * LangWeave v2 — Background service worker: in-context review with Gemini API or Gemini Nano.
- *
- * Priority:
- *   1. If the user configured a Gemini API key -> calls `gemini-2.5-flash-lite` (fast, strong Hebrew, parallel).
- *   2. Otherwise -> falls back to Chrome's built-in on-device `LanguageModel` (Gemini Nano).
- *
- * For each candidate word in its full Hebrew sentence, returns:
- *   keep   — dictionary translation fits this context
- *   fix    — regular word, but another English sense fits better (returns `en`)
- *   reject — name, place, organization, idiom, or wrong prefix split (e.g. "האלה" -> "goddess")
+ * LangWeave v2.2 — Background service worker: fast batched in-context review
+ * with Gemini API (gemini-2.5-flash-lite) or on-device Gemini Nano (LanguageModel).
  */
 const GEMINI_API_MODEL = "gemini-2.5-flash-lite";
 const GEMINI_API_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_API_MODEL}:generateContent`;
@@ -18,28 +10,32 @@ const MODEL_OPTIONS = {
   expectedOutputs: [{ type: "text", languages: ["en"] }]
 };
 
-const SYSTEM_PROMPT = `You review a browser extension that helps Hebrew speakers learn English.
-The extension replaces SOME Hebrew words inside Hebrew text with their English translation.
-A simple dictionary chose the candidate words, so it often makes mistakes (wrong sense, wrong prefix split, or translating names).
+// Pure ASCII/English system prompt for Chrome's built-in Gemini Nano:
+// avoids non-English characters in `initialPrompts` that can trigger Chrome's NotSupportedError guardrail.
+const NANO_SYSTEM_PROMPT = `You review candidate word translations for a browser extension that teaches English to Hebrew readers.
+Each candidate has index "i", context index "c" (referring to contexts[c]), "hebrew", "english", and "possible_name".
+Return JSON {"results":[{"i":number,"verdict":"keep"|"fix"|"reject","en"?:string}]} for every candidate:
+- "keep": "english" accurately translates "hebrew" in contexts[c].
+- "fix": "hebrew" is a regular translatable word, but another English word/phrase (1-3 words) fits contexts[c] better; put it in "en".
+- "reject": "hebrew" is part of a person's name, place, organization, brand, pronoun/demonstrative, broken prefix split, or idiom.`;
 
-For every candidate you get the Hebrew context, the Hebrew word and the proposed English.
+// Rich system prompt for cloud Gemini 2.5 Flash-Lite (strong native Hebrew understanding).
+const API_SYSTEM_PROMPT = `You review candidate word translations for a browser extension that replaces selected Hebrew words with English inside Hebrew articles.
+Each candidate has index "i", context index "c" (referring to contexts[c]), "hebrew", "english", and "possible_name".
+
 Return one verdict per candidate:
-- "keep": the English is an accurate, natural translation of this Hebrew word AS USED in this exact sentence.
-- "fix": the Hebrew word is a regular translatable word, but a different English word fits this context much better. Put the better English (1-3 words, lowercase unless a proper noun like "Thursday") in "en".
-- "reject": the Hebrew word is part of a person's name, place, organization, Hasidic group/brand, title, idiom/collocation that breaks if translated alone, a function word/pronoun (e.g. "האלה" = "these", NOT "goddess"), or a broken prefix split (e.g. "בפיו" = "in his mouth", NOT "phew"; "מגור" = "from Gur", NOT "puppy").
+- "keep": "english" is an accurate, natural translation of "hebrew" AS USED in contexts[c].
+- "fix": "hebrew" is a regular translatable content word, but a different English word (1-3 words, matching tense/number/meaning in context, lowercase unless proper noun like "Thursday") fits much better. Put it in "en".
+- "reject": "hebrew" is part of a person's name, surname, place, political party/Hasidic court/organization, pronoun/demonstrative (e.g. "האלה" = these, NOT goddess), clitic/preposition form (e.g. "בפיו" = in his mouth, NOT phew), or idiom that breaks when translated alone.
 
-Examples of common mistakes to catch:
-- "מאיר כהן": "מאיר" is a name -> reject (not "illuminating").
-- "השיחות האלה": "האלה" means "these" -> reject (not "goddess").
-- "בפיו של": "בפיו" means "in his mouth" -> reject (not "phew").
-- "האדמו\"רים מגור": "מגור" is a proper name (Gur) -> reject (not "puppy").
-- "אתמול (חמישי)": "חמישי" means "Thursday" -> fix to "Thursday" (not "fifth").
-- "אפשר היה לראות": "לראות" means "see" -> fix to "see" (not "visibility").
-- "מוכר היטב": "מוכר" means "well-known" / "familiar" -> fix to "familiar" (not "selling").
+Examples:
+- "מאיר כהן": "מאיר" -> reject (person's name, not "illuminating").
+- "אתמול (חמישי)": "חמישי" -> fix, en: "Thursday" (not "fifth").
+- "אפשר היה לראות": "לראות" -> fix, en: "see" (not "visibility").
+- "מוכר היטב": "מוכר" -> fix, en: "familiar" (not "selling").`;
 
-Candidates marked "possible_name": true were flagged by a heuristic and "name_hints" lists name-like spans in the text. Use them as hints, but always decide from the full context.`;
-
-const RESPONSE_SCHEMA = {
+// Chrome Prompt API (`responseConstraint`) uses standard lowercase JSON Schema.
+const NANO_RESPONSE_SCHEMA = {
   type: "object",
   properties: {
     results: {
@@ -58,12 +54,34 @@ const RESPONSE_SCHEMA = {
   required: ["results"]
 };
 
-const RESULT_CACHE_LIMIT = 800;
-const resultCache = new Map(); // key -> { results, provider } (LRU)
+// Gemini REST API v1beta (`generationConfig.responseSchema`) uses uppercase OpenAPI Schema types.
+const GEMINI_API_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    results: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          i: { type: "INTEGER" },
+          verdict: { type: "STRING", enum: ["keep", "fix", "reject"] },
+          en: { type: "STRING" }
+        },
+        required: ["i", "verdict"]
+      }
+    }
+  },
+  required: ["results"]
+};
+
+const RESULT_CACHE_LIMIT = 2000;
+const itemCache = new Map(); // `${provider}|${ctx}|${he}|${en}` -> { verdict, en }
 
 let cachedApiKey = null;
 let baseSessionPromise = null;
 let nanoQueue = Promise.resolve();
+let lastAiError = "";
+let reviewedWordsCount = 0;
 
 async function getApiKey() {
   if (cachedApiKey !== null) return cachedApiKey;
@@ -80,7 +98,8 @@ if (chrome.storage && chrome.storage.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && changes.geminiApiKey) {
       cachedApiKey = (changes.geminiApiKey.newValue || "").trim();
-      resultCache.clear();
+      lastAiError = "";
+      itemCache.clear();
     }
   });
 }
@@ -101,10 +120,21 @@ async function getNanoAvailability() {
 async function getStatus() {
   const apiKey = await getApiKey();
   if (apiKey) {
-    return { availability: "available", provider: "gemini-api", model: GEMINI_API_MODEL };
+    return {
+      availability: "available",
+      provider: "gemini-api",
+      model: GEMINI_API_MODEL,
+      lastError: lastAiError,
+      reviewedWordsCount
+    };
   }
   const availability = await getNanoAvailability();
-  return { availability, provider: "gemini-nano" };
+  return {
+    availability,
+    provider: "gemini-nano",
+    lastError: lastAiError,
+    reviewedWordsCount
+  };
 }
 
 async function getBaseNanoSession() {
@@ -113,7 +143,7 @@ async function getBaseNanoSession() {
       ...MODEL_OPTIONS,
       temperature: 0.2,
       topK: 3,
-      initialPrompts: [{ role: "system", content: SYSTEM_PROMPT }]
+      initialPrompts: [{ role: "system", content: NANO_SYSTEM_PROMPT }]
     }).catch((err) => {
       baseSessionPromise = null;
       throw err;
@@ -123,59 +153,75 @@ async function getBaseNanoSession() {
 }
 
 function cacheGet(key) {
-  if (!resultCache.has(key)) return null;
-  const val = resultCache.get(key);
-  resultCache.delete(key);
-  resultCache.set(key, val);
+  if (!itemCache.has(key)) return null;
+  const val = itemCache.get(key);
+  itemCache.delete(key);
+  itemCache.set(key, val);
   return val;
 }
 
 function cacheSet(key, val) {
-  resultCache.set(key, val);
-  while (resultCache.size > RESULT_CACHE_LIMIT) {
-    resultCache.delete(resultCache.keys().next().value);
+  itemCache.set(key, val);
+  while (itemCache.size > RESULT_CACHE_LIMIT) {
+    itemCache.delete(itemCache.keys().next().value);
   }
 }
 
-function buildUserPrompt(request) {
+/** Convert legacy single-context `{ context, items }` or batched `{ contexts, items }` into uniform batch shape. */
+function toBatchRequest(req) {
+  if (Array.isArray(req.contexts)) return req;
+  return {
+    contexts: [req.context || ""],
+    nameHints: req.nameHints || [],
+    items: (req.items || []).map((it) => ({ ...it, c: 0 }))
+  };
+}
+
+function buildBatchUserPrompt(batch) {
   const payload = {
-    context: request.context,
-    name_hints: request.nameHints || [],
-    candidates: request.items.map((it) => ({
+    contexts: batch.contexts,
+    name_hints: batch.nameHints || [],
+    candidates: batch.items.map((it) => ({
       i: it.i,
+      c: it.c || 0,
       hebrew: it.he,
       english: it.en,
       possible_name: Boolean(it.possibleName)
     }))
   };
-  return `Review these candidates. Answer with JSON only.\n${JSON.stringify(payload)}`;
+  return `Review all candidates in JSON:\n${JSON.stringify(payload)}`;
 }
 
-function normalizeResults(request, parsed) {
+function normalizeResults(request, parsed, fallbackKeepRegular = false) {
+  const items = (request && request.items) || [];
   const byIdx = new Map();
   for (const r of (parsed && parsed.results) || []) {
     if (typeof r.i !== "number") continue;
     let verdict = r.verdict;
     let en = typeof r.en === "string" ? r.en.trim() : "";
     if (verdict === "fix" && (!en || !/^[A-Za-z][A-Za-z '\-]{0,40}$/.test(en))) {
-      verdict = "reject"; // malformed fix -> stay safely in Hebrew
+      verdict = fallbackKeepRegular ? "keep" : "reject";
       en = "";
     }
     if (!["keep", "fix", "reject"].includes(verdict)) continue;
     byIdx.set(r.i, { i: r.i, verdict, en: verdict === "fix" ? en : undefined });
   }
-  // Anything the model omitted: reject safely (stay in Hebrew)
-  return request.items.map((it) => byIdx.get(it.i) || { i: it.i, verdict: "reject" });
+  return items.map((it) => {
+    if (byIdx.has(it.i)) return byIdx.get(it.i);
+    const defaultVerdict = fallbackKeepRegular && !it.possibleName ? "keep" : "reject";
+    return { i: it.i, verdict: defaultVerdict };
+  });
 }
 
-async function reviewWithGeminiApi(request, apiKey) {
+async function callGeminiApiOnce(batch, apiKey) {
   const body = {
-    systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-    contents: [{ role: "user", parts: [{ text: buildUserPrompt(request) }] }],
+    systemInstruction: { parts: [{ text: API_SYSTEM_PROMPT }] },
+    contents: [{ role: "user", parts: [{ text: buildBatchUserPrompt(batch) }] }],
     generationConfig: {
       temperature: 0.1,
       responseMimeType: "application/json",
-      responseSchema: RESPONSE_SCHEMA
+      responseSchema: GEMINI_API_SCHEMA,
+      thinkingConfig: { thinkingBudget: 0 }
     }
   };
 
@@ -190,31 +236,46 @@ async function reviewWithGeminiApi(request, apiKey) {
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => "");
-    throw new Error(`gemini-api-${resp.status}: ${errText.slice(0, 160)}`);
+    const err = new Error(`HTTP ${resp.status}: ${errText.slice(0, 140)}`);
+    err.status = resp.status;
+    throw err;
   }
 
   const data = await resp.json();
-  const raw =
-    data &&
-    data.candidates &&
-    data.candidates[0] &&
-    data.candidates[0].content &&
-    data.candidates[0].content.parts &&
-    data.candidates[0].content.parts[0] &&
-    data.candidates[0].content.parts[0].text;
+  const parts =
+    (data &&
+      data.candidates &&
+      data.candidates[0] &&
+      data.candidates[0].content &&
+      data.candidates[0].content.parts) ||
+    [];
+  const textPart = parts.find((p) => typeof p.text === "string" && !p.thought) || parts[0];
+  const raw = textPart && textPart.text;
 
   if (!raw) throw new Error("gemini-api-empty");
-  return normalizeResults(request, JSON.parse(raw));
+  return normalizeResults(batch, JSON.parse(raw), false);
 }
 
-async function reviewWithNano(request) {
+async function reviewWithGeminiApi(batch, apiKey) {
+  try {
+    return await callGeminiApiOnce(batch, apiKey);
+  } catch (err) {
+    if (err && err.status === 429) {
+      await new Promise((r) => setTimeout(r, 1500));
+      return await callGeminiApiOnce(batch, apiKey);
+    }
+    throw err;
+  }
+}
+
+async function reviewWithNano(batch) {
   const base = await getBaseNanoSession();
   const session = await base.clone();
   try {
-    const raw = await session.prompt(buildUserPrompt(request), {
-      responseConstraint: RESPONSE_SCHEMA
+    const raw = await session.prompt(buildBatchUserPrompt(batch), {
+      responseConstraint: NANO_RESPONSE_SCHEMA
     });
-    return normalizeResults(request, JSON.parse(raw));
+    return normalizeResults(batch, JSON.parse(raw), true);
   } finally {
     session.destroy();
   }
@@ -226,45 +287,125 @@ function enqueueNano(task) {
   return run;
 }
 
-async function reviewCandidates(request) {
+async function reviewBatch(rawRequest) {
+  const batch = toBatchRequest(rawRequest);
   const apiKey = await getApiKey();
   const provider = apiKey ? "gemini-api" : "gemini-nano";
-  const key = JSON.stringify([provider, request.context, request.items.map((it) => [it.he, it.en])]);
 
-  const cached = cacheGet(key);
-  if (cached) return { ok: true, results: cached.results, provider: cached.provider, cached: true };
+  const finalByIdx = new Map();
+  const uncachedItems = [];
+  const usedCtxMap = new Map(); // oldCtxIdx -> compactCtxIdx
+  const compactContexts = [];
 
-  if (apiKey) {
-    const results = await reviewWithGeminiApi(request, apiKey);
-    cacheSet(key, { results, provider });
-    return { ok: true, results, provider };
+  for (const it of batch.items) {
+    const ctxText = batch.contexts[it.c || 0] || "";
+    const key = `${provider}|${ctxText}|${it.he}|${it.en}`;
+    const hit = cacheGet(key);
+    if (hit) {
+      finalByIdx.set(it.i, { i: it.i, verdict: hit.verdict, en: hit.en });
+    } else {
+      let compactC = usedCtxMap.get(it.c || 0);
+      if (compactC === undefined) {
+        compactC = compactContexts.length;
+        usedCtxMap.set(it.c || 0, compactC);
+        compactContexts.push(ctxText);
+      }
+      uncachedItems.push({ ...it, c: compactC, _cacheKey: key });
+    }
   }
 
-  return enqueueNano(async () => {
-    const availability = await getNanoAvailability();
-    if (availability !== "available") {
-      return { ok: false, error: `model-${availability}` };
-    }
-    const results = await reviewWithNano(request);
-    cacheSet(key, { results, provider });
-    return { ok: true, results, provider };
-  });
+  if (uncachedItems.length === 0) {
+    return {
+      ok: true,
+      provider,
+      cached: true,
+      results: batch.items.map((it) => finalByIdx.get(it.i))
+    };
+  }
+
+  const subBatch = {
+    contexts: compactContexts,
+    nameHints: batch.nameHints || [],
+    items: uncachedItems
+  };
+
+  let freshResults;
+  if (apiKey) {
+    freshResults = await reviewWithGeminiApi(subBatch, apiKey);
+  } else {
+    freshResults = await enqueueNano(async () => {
+      const availability = await getNanoAvailability();
+      if (availability !== "available") {
+        throw new Error(`model-${availability}`);
+      }
+      return reviewWithNano(subBatch);
+    });
+  }
+
+  for (let k = 0; k < uncachedItems.length; k++) {
+    const item = uncachedItems[k];
+    const res = freshResults[k] || { i: item.i, verdict: "reject" };
+    cacheSet(item._cacheKey, { verdict: res.verdict, en: res.en });
+    finalByIdx.set(item.i, res);
+  }
+
+  lastAiError = "";
+  reviewedWordsCount += uncachedItems.length;
+
+  return {
+    ok: true,
+    provider,
+    results: batch.items.map((it) => finalByIdx.get(it.i))
+  };
 }
 
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || typeof msg.type !== "string") return false;
+if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (!msg || typeof msg.type !== "string") return false;
 
-  if (msg.type === "lw-ai-status") {
-    getStatus().then((status) => sendResponse(status));
-    return true;
-  }
+    if (msg.type === "lw-ai-status") {
+      getStatus().then((status) => sendResponse(status));
+      return true;
+    }
 
-  if (msg.type === "lw-review") {
-    reviewCandidates(msg.request)
-      .then((res) => sendResponse(res))
-      .catch((err) => sendResponse({ ok: false, error: String((err && err.message) || err) }));
-    return true;
-  }
+    if (msg.type === "lw-test-api-key") {
+      const key = ((msg.apiKey || "") + "").trim();
+      if (!key) {
+        sendResponse({ ok: false, error: "empty-key" });
+        return false;
+      }
+      const probe = {
+        contexts: ["מאיר כהן הודיע היום על התקציב החדש של הממשלה."],
+        nameHints: ["מאיר כהן"],
+        items: [
+          { i: 0, c: 0, he: "מאיר", en: "illuminating", possibleName: true },
+          { i: 1, c: 0, he: "התקציב", en: "budget", possibleName: false }
+        ]
+      };
+      callGeminiApiOnce(probe, key)
+        .then((results) => {
+          lastAiError = "";
+          sendResponse({ ok: true, results });
+        })
+        .catch((err) => {
+          const message = String((err && err.message) || err);
+          lastAiError = message;
+          sendResponse({ ok: false, error: message });
+        });
+      return true;
+    }
 
-  return false;
-});
+    if (msg.type === "lw-review" || msg.type === "lw-review-batch") {
+      reviewBatch(msg.request)
+        .then((res) => sendResponse(res))
+        .catch((err) => {
+          const message = String((err && err.message) || err);
+          lastAiError = message;
+          sendResponse({ ok: false, error: message });
+        });
+      return true;
+    }
+
+    return false;
+  });
+}

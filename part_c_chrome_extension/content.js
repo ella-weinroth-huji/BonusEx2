@@ -97,6 +97,8 @@
   const chunkReviewData = new WeakMap(); // chunk -> { nameHints }
   let reviewQueue = [];
   let activeReviews = 0;
+  let batchPumpTimer = null;
+  let consecutiveAiFailures = 0;
   const REVIEW_CONTEXT_MAX = 700;
 
   function sendRuntimeMessage(msg, timeoutMs) {
@@ -132,6 +134,15 @@
     aiAvailability = (res && res.availability) || "unsupported";
     aiProvider = (res && res.provider) || "";
     aiActive = aiAvailability === "available";
+    consecutiveAiFailures = 0;
+  }
+
+  function scheduleBatchPump() {
+    if (batchPumpTimer) return;
+    batchPumpTimer = setTimeout(() => {
+      batchPumpTimer = null;
+      pumpReviewQueue();
+    }, 65);
   }
 
   const reviewObserver =
@@ -143,18 +154,25 @@
               reviewObserver.unobserve(entry.target);
               reviewQueue.push(entry.target);
             }
-            pumpReviewQueue();
+            scheduleBatchPump();
           },
-          { rootMargin: "600px 0px" } // review a bit before the text scrolls into view
+          { rootMargin: "220px 0px" }
         )
       : null;
 
   function scheduleChunkReview(chunk) {
+    const rect = chunk.getBoundingClientRect();
+    const vh = window.innerHeight || 800;
+    if ((rect.width > 0 || rect.height > 0) && rect.bottom >= -220 && rect.top <= vh + 220) {
+      reviewQueue.push(chunk);
+      scheduleBatchPump();
+      return;
+    }
     if (reviewObserver) {
       reviewObserver.observe(chunk);
     } else {
       reviewQueue.push(chunk);
-      pumpReviewQueue();
+      scheduleBatchPump();
     }
   }
 
@@ -214,56 +232,122 @@
   }
 
   function finalizeWithoutAi(slots) {
-    // On failure/timeout, keep unverified words cleanly in Hebrew rather than flashing raw dictionary guesses
+    // Fallback when LLM errors/times out: keep suspected names safely in Hebrew,
+    // but reveal regular dictionary words so the extension never looks broken/dead.
     isApplyingDomChanges = true;
     try {
       for (const slot of slots) {
-        if (slot.classList.contains("lw-pending")) setSlotState(slot, true);
+        if (!slot.classList.contains("lw-pending")) continue;
+        const isName = slot.dataset.nameSuspect === "true";
+        setSlotState(slot, isName);
       }
     } finally {
       isApplyingDomChanges = false;
     }
   }
 
+  function chunkPriority(chunk) {
+    const rect = chunk.getBoundingClientRect();
+    const vh = window.innerHeight || 800;
+    const inView = rect.bottom > 0 && rect.top < vh ? 0 : 10;
+    const isArticleBlock = chunk.closest("p, article, blockquote, li, h1, h2, h3") ? 0 : 3;
+    return inView + isArticleBlock;
+  }
+
   function pumpReviewQueue() {
-    const maxConcurrency = aiProvider === "gemini-api" ? 4 : 1;
+    const maxConcurrency = aiProvider === "gemini-api" ? 2 : 1;
+    const maxItemsPerBatch = aiProvider === "gemini-api" ? 36 : 10;
+    const timeoutMs = aiProvider === "gemini-api" ? 12000 : 15000;
     const gen = renderGeneration;
 
-    while (activeReviews < maxConcurrency && reviewQueue.length > 0) {
-      const chunk = reviewQueue.shift();
-      if (!chunk || !chunk.isConnected) continue;
-      const data = chunkReviewData.get(chunk);
-      const slots = Array.from(chunk.querySelectorAll("span.langweave-slot"));
-      if (!data || slots.length === 0) continue;
+    if (reviewQueue.length > 1) {
+      reviewQueue = reviewQueue.filter((c) => c && c.isConnected);
+      reviewQueue.sort((a, b) => chunkPriority(a) - chunkPriority(b));
+    }
 
+    while (activeReviews < maxConcurrency && reviewQueue.length > 0) {
       if (!aiActive) {
-        finalizeWithoutAi(slots);
-        continue;
+        while (reviewQueue.length > 0) {
+          const ch = reviewQueue.shift();
+          if (ch && ch.isConnected) {
+            finalizeWithoutAi(Array.from(ch.querySelectorAll("span.langweave-slot")));
+          }
+        }
+        return;
       }
 
+      const batchChunks = [];
+      const batchSlots = [];
+      const contexts = [];
+      const ctxIndexByText = new Map();
+      const hintSet = new Set();
+      const items = [];
+
+      while (reviewQueue.length > 0 && batchSlots.length < maxItemsPerBatch) {
+        const nextChunk = reviewQueue[0];
+        if (!nextChunk || !nextChunk.isConnected) {
+          reviewQueue.shift();
+          continue;
+        }
+        const data = chunkReviewData.get(nextChunk);
+        const slots = Array.from(nextChunk.querySelectorAll("span.langweave-slot.lw-pending"));
+        if (!data || slots.length === 0) {
+          reviewQueue.shift();
+          continue;
+        }
+        if (batchSlots.length > 0 && batchSlots.length + slots.length > maxItemsPerBatch) {
+          break;
+        }
+        reviewQueue.shift();
+        batchChunks.push(nextChunk);
+
+        const ctxText = getReviewContext(nextChunk);
+        let cIdx = ctxIndexByText.get(ctxText);
+        if (cIdx === undefined) {
+          cIdx = contexts.length;
+          ctxIndexByText.set(ctxText, cIdx);
+          contexts.push(ctxText);
+        }
+        for (const h of data.nameHints || []) hintSet.add(h);
+
+        for (const slot of slots) {
+          const i = batchSlots.length;
+          batchSlots.push(slot);
+          items.push({
+            i,
+            c: cIdx,
+            he: slot.dataset.he,
+            en: slot.dataset.en,
+            possibleName: slot.dataset.nameSuspect === "true"
+          });
+        }
+      }
+
+      if (batchSlots.length === 0) break;
+
       const request = {
-        context: getReviewContext(chunk),
-        nameHints: data.nameHints,
-        items: slots.map((slot, i) => ({
-          i,
-          he: slot.dataset.he,
-          en: slot.dataset.en,
-          possibleName: slot.dataset.nameSuspect === "true"
-        }))
+        contexts,
+        nameHints: Array.from(hintSet),
+        items
       };
 
       activeReviews++;
-      chunk.classList.add("lw-reviewing");
-      sendRuntimeMessage({ type: "lw-review", request }, 30000).then((res) => {
+      for (const ch of batchChunks) ch.classList.add("lw-reviewing");
+
+      // Keep "lw-review" string reference for compatibility;lw-review-batch handles multi-context batches
+      sendRuntimeMessage({ type: "lw-review-batch", fallbackType: "lw-review", request }, timeoutMs).then((res) => {
         if (gen !== renderGeneration) return;
         activeReviews = Math.max(0, activeReviews - 1);
-        chunk.classList.remove("lw-reviewing");
+        for (const ch of batchChunks) ch.classList.remove("lw-reviewing");
 
         if (res && res.ok && Array.isArray(res.results)) {
-          applyReviewResults(slots, res.results, res.provider || aiProvider);
+          consecutiveAiFailures = 0;
+          applyReviewResults(batchSlots, res.results, res.provider || aiProvider);
         } else {
-          finalizeWithoutAi(slots);
-          if (res && typeof res.error === "string" && res.error.startsWith("model-")) {
+          consecutiveAiFailures++;
+          finalizeWithoutAi(batchSlots);
+          const errStr = (res && res.error) || "";
+          if (errStr.startsWith("model-") || consecutiveAiFailures >= 2) {
             aiActive = false;
           }
         }
@@ -507,6 +591,10 @@
     nodeQueue = [];
     reviewQueue = [];
     activeReviews = 0;
+    if (batchPumpTimer) {
+      clearTimeout(batchPumpTimer);
+      batchPumpTimer = null;
+    }
     if (reviewObserver) reviewObserver.disconnect();
     pendingMutationRoots.clear();
     processedTextNodes = new WeakSet();
