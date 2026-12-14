@@ -1,7 +1,8 @@
 /**
- * LangWeave v2.3 — Background service worker:
- *   - Cloud mode (Gemini API key): auto-discovers the fastest live Flash-Lite / Flash model
- *     from `/v1beta/models` (never 404s on retired model IDs!) and batches whole-viewport reviews.
+ * LangWeave v2.4 — Background service worker:
+ *   - Cloud mode (Gemini API key): auto-discovers live Flash-Lite / Flash models from `/v1beta/models`,
+ *     avoids deprecated `thinkingBudget: 0` (which triggers HTTP 400 INVALID_ARGUMENT on Gemini 3.x+),
+ *     and automatically falls back across generationConfig modes & candidate models on 400/404.
  *   - Local mode (Gemini Nano): lightweight single-sentence prompt for fast on-device review.
  */
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
@@ -22,16 +23,16 @@ For each candidate {"i","hebrew","english","possible_name"} return {"i","verdict
 const API_SYSTEM_PROMPT = `You review candidate word translations for a browser extension that replaces selected Hebrew words with English inside Hebrew articles.
 Each candidate has index "i", context index "c" (referring to contexts[c]), "hebrew", "english", and "possible_name".
 
-Return one verdict per candidate:
+Return JSON of the exact form {"results":[{"i":0,"verdict":"keep"}]} with one entry per candidate:
 - "keep": "english" is an accurate, natural translation of "hebrew" AS USED in contexts[c].
-- "fix": "hebrew" is a regular translatable content word, but a different English word (1-3 words, matching tense/number/meaning in context, lowercase unless proper noun like "Thursday") fits much better. Put it in "en".
+- "fix": "hebrew" is a regular translatable content word, but a different English word (1-3 words, matching tense/number/meaning in context, lowercase unless proper noun like "Thursday") fits much better. Include "en": "<better english>".
 - "reject": "hebrew" is part of a person's name, surname, place, political party/Hasidic court/organization, pronoun/demonstrative (e.g. "האלה" = these, NOT goddess), clitic/preposition form (e.g. "בפיו" = in his mouth, NOT phew), or idiom that breaks when translated alone.
 
 Examples:
-- "מאיר כהן": "מאיר" -> reject (person's name, not "illuminating").
-- "אתמול (חמישי)": "חמישי" -> fix, en: "Thursday" (not "fifth").
-- "אפשר היה לראות": "לראות" -> fix, en: "see" (not "visibility").
-- "מוכר היטב": "מוכר" -> fix, en: "familiar" (not "selling").`;
+- "מאיר כהן": "מאיר" -> {"i":0,"verdict":"reject"}
+- "אתמול (חמישי)": "חמישי" -> {"i":1,"verdict":"fix","en":"Thursday"}
+- "אפשר היה לראות": "לראות" -> {"i":2,"verdict":"fix","en":"see"}
+- "מוכר היטב": "מוכר" -> {"i":3,"verdict":"fix","en":"familiar"}`;
 
 const NANO_RESPONSE_SCHEMA = {
   type: "object",
@@ -75,9 +76,10 @@ const RESULT_CACHE_LIMIT = 2000;
 const itemCache = new Map();
 
 let cachedApiKey = null;
-let resolvedApiModel = "";        // e.g. "models/gemini-3.5-flash-lite"
+let rankedApiModels = [];         // e.g. ["models/gemini-3.5-flash-lite", "models/gemini-2.5-flash"]
+let activeApiModel = "";          // winning model that succeeded
+let activeConfigMode = "schema";  // "schema" | "json" | "plain"
 let modelDiscoveryPromise = null;
-const noThinkingModels = new Set();
 
 let baseSessionPromise = null;
 let nanoQueue = Promise.resolve();
@@ -99,7 +101,9 @@ if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged)
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && changes.geminiApiKey) {
       cachedApiKey = (changes.geminiApiKey.newValue || "").trim();
-      resolvedApiModel = "";
+      rankedApiModels = [];
+      activeApiModel = "";
+      activeConfigMode = "schema";
       modelDiscoveryPromise = null;
       lastAiError = "";
       itemCache.clear();
@@ -107,7 +111,7 @@ if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged)
   });
 }
 
-function extractCleanApiError(status, rawText) {
+function extractCleanApiError(status, rawText, modelName = "") {
   let msg = (rawText || "").trim();
   try {
     const parsed = JSON.parse(msg);
@@ -115,7 +119,8 @@ function extractCleanApiError(status, rawText) {
       msg = parsed.error.message;
     }
   } catch (_) {}
-  return `HTTP ${status}: ${msg.slice(0, 120)}`;
+  const prefix = modelName ? `[${modelName.replace(/^models\//, "")}] ` : "";
+  return `${prefix}HTTP ${status}: ${msg.slice(0, 120)}`;
 }
 
 function scoreGeminiModel(m) {
@@ -128,7 +133,8 @@ function scoreGeminiModel(m) {
 
   const banned = [
     "tts", "image", "imagen", "audio", "live", "embedding", "veo",
-    "aqa", "robotics", "computer-use", "thinking-exp", "vision"
+    "aqa", "robotics", "computer-use", "thinking", "vision",
+    "dialog", "native", "speech", "transcribe", "learn"
   ];
   if (banned.some((b) => id.includes(b))) return -1;
 
@@ -145,15 +151,16 @@ function scoreGeminiModel(m) {
     score += 320;
   }
 
-  if (id.includes("exp")) score -= 45;
-  else if (id.includes("preview")) score -= 20;
+  // Strongly prefer stable GA releases over preview/experimental builds
+  if (id.includes("exp")) score -= 260;
+  else if (id.includes("preview")) score -= 140;
   if (/-\d{3,}$/.test(id) || /-\d{2}-\d{2,4}$/.test(id)) score -= 5;
 
   return score;
 }
 
-async function resolveGeminiModel(apiKey, forceRefresh = false) {
-  if (resolvedApiModel && !forceRefresh) return resolvedApiModel;
+async function resolveGeminiModels(apiKey, forceRefresh = false) {
+  if (rankedApiModels.length > 0 && !forceRefresh) return rankedApiModels;
   if (modelDiscoveryPromise && !forceRefresh) return modelDiscoveryPromise;
 
   modelDiscoveryPromise = (async () => {
@@ -170,19 +177,20 @@ async function resolveGeminiModel(apiKey, forceRefresh = false) {
 
     const data = await resp.json();
     const models = (data && data.models) || [];
-    let bestName = "";
-    let bestScore = -1;
+    const scored = [];
 
     for (const m of models) {
       const s = scoreGeminiModel(m);
-      if (s > bestScore) {
-        bestScore = s;
-        bestName = m.name;
+      if (s > 0) {
+        const fullName = m.name.startsWith("models/") ? m.name : `models/${m.name}`;
+        scored.push({ name: fullName, score: s });
       }
     }
 
-    if (!bestName) {
-      // Fallback to any gemini-* model supporting generateContent
+    scored.sort((a, b) => b.score - a.score);
+    let top = scored.slice(0, 5).map((x) => x.name);
+
+    if (top.length === 0) {
       const anyGemini = models.find(
         (m) =>
           m &&
@@ -190,11 +198,16 @@ async function resolveGeminiModel(apiKey, forceRefresh = false) {
           m.name.includes("gemini-") &&
           (m.supportedGenerationMethods || []).includes("generateContent")
       );
-      bestName = (anyGemini && anyGemini.name) || "models/gemini-flash-lite-latest";
+      const fallback = (anyGemini && anyGemini.name) || "models/gemini-flash-lite-latest";
+      top = [fallback.startsWith("models/") ? fallback : `models/${fallback}`];
     }
 
-    resolvedApiModel = bestName.startsWith("models/") ? bestName : `models/${bestName}`;
-    return resolvedApiModel;
+    rankedApiModels = top;
+    if (!activeApiModel || !top.includes(activeApiModel)) {
+      activeApiModel = top[0];
+      activeConfigMode = "schema";
+    }
+    return rankedApiModels;
   })();
 
   try {
@@ -224,7 +237,7 @@ async function getStatus() {
     return {
       availability: "available",
       provider: "gemini-api",
-      model: resolvedApiModel ? resolvedApiModel.replace(/^models\//, "") : "auto",
+      model: activeApiModel ? activeApiModel.replace(/^models\//, "") : "auto",
       lastError: lastAiError,
       reviewedWordsCount
     };
@@ -289,10 +302,9 @@ function buildApiBatchPrompt(batch) {
       possible_name: Boolean(it.possibleName)
     }))
   };
-  return `Review all candidates in JSON:\n${JSON.stringify(payload)}`;
+  return `Return JSON {"results":[{"i":number,"verdict":"keep"|"fix"|"reject","en"?:string}]} for all candidates:\n${JSON.stringify(payload)}`;
 }
 
-// Original lightweight single-sentence prompt for Gemini Nano (minimal tokens, fastest local speed)
 function buildNanoSinglePrompt(batch) {
   const payload = {
     context: batch.contexts[0] || "",
@@ -305,6 +317,17 @@ function buildNanoSinglePrompt(batch) {
     }))
   };
   return `JSON only:\n${JSON.stringify(payload)}`;
+}
+
+function parseModelJson(raw) {
+  const trimmed = (raw || "").trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch (_) {
+    const match = trimmed.match(/\{[\s\S]*\}/);
+    if (match) return JSON.parse(match[0]);
+    throw new Error("gemini-invalid-json");
+  }
 }
 
 function normalizeResults(request, parsed, fallbackKeepRegular = false) {
@@ -328,39 +351,53 @@ function normalizeResults(request, parsed, fallbackKeepRegular = false) {
   });
 }
 
-async function callGeminiApiModel(batch, apiKey, modelName, allowThinkingConfig) {
-  const generationConfig = {
-    temperature: 0.1,
-    responseMimeType: "application/json",
-    responseSchema: GEMINI_API_SCHEMA
-  };
-  if (allowThinkingConfig && !noThinkingModels.has(modelName)) {
-    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+function buildRequestBody(batch, mode) {
+  if (mode === "schema") {
+    return {
+      systemInstruction: { parts: [{ text: API_SYSTEM_PROMPT }] },
+      contents: [{ role: "user", parts: [{ text: buildApiBatchPrompt(batch) }] }],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: "application/json",
+        responseSchema: GEMINI_API_SCHEMA
+      }
+    };
   }
-
-  const body = {
-    systemInstruction: { parts: [{ text: API_SYSTEM_PROMPT }] },
-    contents: [{ role: "user", parts: [{ text: buildApiBatchPrompt(batch) }] }],
-    generationConfig
+  if (mode === "json") {
+    return {
+      systemInstruction: { parts: [{ text: API_SYSTEM_PROMPT }] },
+      contents: [{ role: "user", parts: [{ text: buildApiBatchPrompt(batch) }] }],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: "application/json"
+      }
+    };
+  }
+  // "plain" — zero optional fields (universal across every generateContent model)
+  return {
+    contents: [
+      {
+        role: "user",
+        parts: [{ text: `${API_SYSTEM_PROMPT}\n\n${buildApiBatchPrompt(batch)}` }]
+      }
+    ],
+    generationConfig: { temperature: 0.1 }
   };
+}
 
+async function callGeminiSingleAttempt(batch, apiKey, modelName, mode) {
   const resp = await fetch(`${GEMINI_API_BASE}/${modelName}:generateContent`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "x-goog-api-key": apiKey
     },
-    body: JSON.stringify(body)
+    body: JSON.stringify(buildRequestBody(batch, mode))
   });
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => "");
-    // If this model rejects thinkingConfig (e.g. older 2.0 generation), retry once without it
-    if (resp.status === 400 && generationConfig.thinkingConfig && /thinking/i.test(errText)) {
-      noThinkingModels.add(modelName);
-      return callGeminiApiModel(batch, apiKey, modelName, false);
-    }
-    const err = new Error(extractCleanApiError(resp.status, errText));
+    const err = new Error(extractCleanApiError(resp.status, errText, modelName));
     err.status = resp.status;
     throw err;
   }
@@ -377,24 +414,61 @@ async function callGeminiApiModel(batch, apiKey, modelName, allowThinkingConfig)
   const raw = textPart && textPart.text;
 
   if (!raw) throw new Error("gemini-api-empty");
-  return normalizeResults(batch, JSON.parse(raw), false);
+  return normalizeResults(batch, parseModelJson(raw), false);
 }
 
-async function reviewWithGeminiApi(batch, apiKey) {
-  let modelName = await resolveGeminiModel(apiKey, false);
-  try {
-    return await callGeminiApiModel(batch, apiKey, modelName, true);
-  } catch (err) {
-    if (err && err.status === 404) {
-      modelName = await resolveGeminiModel(apiKey, true);
-      return await callGeminiApiModel(batch, apiKey, modelName, true);
+/**
+ * Tries the winning (model, configMode) first; on HTTP 400 / 404 automatically steps down
+ * config modes ("schema" -> "json" -> "plain") and ranked candidate models until one succeeds!
+ */
+async function reviewWithGeminiApi(batch, apiKey, forceRediscover = false) {
+  const candidates = await resolveGeminiModels(apiKey, forceRediscover);
+  const orderedModels = activeApiModel && candidates.includes(activeApiModel)
+    ? [activeApiModel, ...candidates.filter((m) => m !== activeApiModel)]
+    : candidates;
+
+  let lastErr = null;
+  for (let mIdx = 0; mIdx < orderedModels.length; mIdx++) {
+    const modelName = orderedModels[mIdx];
+    const modes =
+      mIdx === 0 && activeConfigMode === "json"
+        ? ["json", "plain"]
+        : mIdx === 0 && activeConfigMode === "plain"
+          ? ["plain"]
+          : ["schema", "json", "plain"];
+
+    for (const mode of modes) {
+      try {
+        const results = await callGeminiSingleAttempt(batch, apiKey, modelName, mode);
+        activeApiModel = modelName;
+        activeConfigMode = mode;
+        return results;
+      } catch (err) {
+        lastErr = err;
+        if (err && err.status === 429) {
+          await new Promise((r) => setTimeout(r, 1500));
+          try {
+            const retryRes = await callGeminiSingleAttempt(batch, apiKey, modelName, mode);
+            activeApiModel = modelName;
+            activeConfigMode = mode;
+            return retryRes;
+          } catch (retryErr) {
+            lastErr = retryErr;
+            break; // try next model if this model's quota is exhausted
+          }
+        }
+        if (err && err.status === 400) {
+          continue; // step down to simpler configMode ("json" -> "plain"), then next model
+        }
+        if (err && err.status === 404) {
+          break; // model not found -> try next model
+        }
+        // Auth error (401/403) or network error: fail immediately
+        throw err;
+      }
     }
-    if (err && err.status === 429) {
-      await new Promise((r) => setTimeout(r, 1500));
-      return await callGeminiApiModel(batch, apiKey, modelName, true);
-    }
-    throw err;
   }
+  throw lastErr || new Error("gemini-api-failed");
 }
 
 async function reviewWithNano(batch) {
@@ -406,7 +480,7 @@ async function reviewWithNano(batch) {
     const raw = await session.prompt(prompt, {
       responseConstraint: NANO_RESPONSE_SCHEMA
     });
-    return normalizeResults(batch, JSON.parse(raw), true);
+    return normalizeResults(batch, parseModelJson(raw), true);
   } finally {
     session.destroy();
   }
@@ -462,7 +536,7 @@ async function reviewBatch(rawRequest) {
 
   let freshResults;
   if (apiKey) {
-    freshResults = await reviewWithGeminiApi(subBatch, apiKey);
+    freshResults = await reviewWithGeminiApi(subBatch, apiKey, false);
   } else {
     freshResults = await enqueueNano(async () => {
       const availability = await getNanoAvailability();
@@ -486,7 +560,7 @@ async function reviewBatch(rawRequest) {
   return {
     ok: true,
     provider,
-    model: resolvedApiModel ? resolvedApiModel.replace(/^models\//, "") : undefined,
+    model: activeApiModel ? activeApiModel.replace(/^models\//, "") : undefined,
     results: batch.items.map((it) => finalByIdx.get(it.i))
   };
 }
@@ -514,18 +588,15 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
           { i: 1, c: 0, he: "התקציב", en: "budget", possibleName: false }
         ]
       };
-      resolveGeminiModel(key, true)
-        .then((modelName) =>
-          callGeminiApiModel(probe, key, modelName, true).then((results) => ({
-            modelName,
-            results
-          }))
-        )
-        .then(({ modelName, results }) => {
+      activeApiModel = "";
+      activeConfigMode = "schema";
+      reviewWithGeminiApi(probe, key, true)
+        .then((results) => {
           lastAiError = "";
           sendResponse({
             ok: true,
-            model: modelName.replace(/^models\//, ""),
+            model: activeApiModel.replace(/^models\//, ""),
+            mode: activeConfigMode,
             results
           });
         })
