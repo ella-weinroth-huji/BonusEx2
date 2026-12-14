@@ -24,24 +24,30 @@ Return {"i","verdict":"keep"|"fix"|"reject","en"?:string}:
 const API_SYSTEM_PROMPT = `You power a bilingual Hebrew->English reading extension. Each candidate in "candidates" has a "kind" field: EITHER "sentence" OR "word". Follow the rules for that candidate's "kind":
 
 === MODE A: WHEN candidate.kind === "sentence" (CLAUSE / SENTENCE TRANSLATION) ===
-- You MUST ALWAYS return {"i": <i>, "verdict": "fix", "en": "<English translation>"} — NEVER return "reject" for kind="sentence"!
-- Even if "hebrew" contains person names, surnames, places, news outlets, quotes, idioms, or only 1-3 words (e.g. "לישראל", "טראמפ ל-N12", "אמר לי הנשיא טראמפ", "השם נתניהו היה שם נרדף לישראל"), translate ALL of "hebrew" into natural, idiomatic English calibrated to CEFR level "level" and transliterate proper names into standard English (e.g. "President Trump", "Gadi Eisenkot", "Benjamin Netanyahu", "Israel", "N12").
-- Translate ONLY the exact span in "hebrew" (do NOT repeat surrounding clauses from contexts[c]; use contexts[c] only to resolve meaning, tense, and pronouns).
-- Do NOT add a trailing comma or period if "hebrew" does not end with one.
+- ALWAYS return {"i": <i>, "verdict": "fix", "span": "self", "lvl": "<A1..C2>", "en": "<English translation>"} — NEVER return "reject" for kind="sentence"!
+- ADAPT VOCABULARY TO TARGET "level":
+  * If level is "A1" or "A2": write in Simple English using basic, everyday words and short clear phrasing (e.g. "asked the people close to him" instead of "showered his associates"; "start the war again" instead of "resume the war"), while keeping names & facts accurate!
+  * If level is "B1" or "B2": clear, natural standard English.
+  * If level is "C1" or "C2": rich, idiomatic high-register English.
+- Set "lvl" to the TRUE CEFR difficulty ("A1".."C2") of the English clause you actually produced (be honest if proper terms/topic make a clause B1/B2 even after simplifying!).
+- Translate ONLY the exact span in "hebrew" (use contexts[c] only to resolve meaning/pronouns) and do NOT add trailing comma/period if "hebrew" does not end with one.
 
 === MODE B: WHEN candidate.kind === "word" (SINGLE WORD / PHRASE WEAVING INSIDE HEBREW) ===
-0. PHRASE EXPANSION (preferred over reject!): Each word candidate also has "prev_word" and "next_word" (the adjacent Hebrew words on screen, or ""). If [hebrew] forms a bound phrase / construct-state compound (סמיכות) / collocation / idiom together with ONE adjacent word, return {"i":<i>,"verdict":"fix","span":"prev" or "next","en":"<English for the WHOLE 2-word phrase, 1-4 words>"}. The adjacent word will be merged into the replacement, so the reader sees ONE clean English phrase.
-   - prev_word "קודם" + hebrew "לכן" -> {"verdict":"fix","span":"prev","en":"earlier"}
-   - hebrew "בגובה" + next_word "של" -> {"verdict":"fix","span":"next","en":"amounting to"}
-   - hebrew "מערכת" + next_word "יחסים" -> {"verdict":"fix","span":"next","en":"relationship"}
-   - prev_word "מערכת" + hebrew "יחסים" -> {"verdict":"fix","span":"prev","en":"relationship"}
-   Use "reject" only if the phrase needs MORE than one adjacent word, or the result would still be awkward.
-1. DIGLOT WEAVE & PREFER "fix" OVER "reject": Judge "around" and "woven". Whenever [hebrew] is a real content word (noun, verb, adjective, adverb) whose dictionary guess "english" had the wrong sense/tense for this sentence (e.g. "אולם" in "אולם העצרת" -> fix to "hall" instead of "however"; "דאגה" -> fix to "concern"; "האחרונים" in "בימים האחרונים" -> fix to "recent"), DO NOT reject — return {"verdict":"fix","en":"<accurate English>"}! Reserve "reject" ONLY for proper names or pure grammatical particles.
-2. PREFIX RULE: When "prefix" is non-empty (e.g. "ב" -> shown as "ב-[en]"), that Hebrew prefix stays on screen! "en" must translate ONLY "stem", NEVER include English prepositions/articles ("in", "of", "to", "from", "the"), and if "prefix-[en]" sounds awkward, return "reject".
-3. CONTENT VOCABULARY ONLY: Never return "fix" with English function words/prepositions/articles/auxiliaries ("of", "in", "to", "for", "with", "the", "is", "are", "this", "that", "it", "so"). Return "reject" instead.
-4. PROPER NAMES (for kind="word" ONLY): Reject standalone person names, surnames, places, parties, or brands (e.g. "מאיר כהן" -> reject "מאיר"; "מגור" -> reject).
+0. MANDATORY "span" RULE (NEVER translate a 2-word phrase with span="self"!):
+   - If you set "span": "self", BOTH "prev_word" AND "next_word" STAY VISIBLE IN HEBREW on screen!
+   - Therefore, whenever your English translation covers [prev_word + hebrew] OR [hebrew + next_word] (idioms, phrasal expressions, comparatives, construct-state סמיכות), you MUST set "span": "prev" or "span": "next" so the neighbor Hebrew word is absorbed!
+   - Examples of BUGS to avoid:
+     * prev_word "להפנות" + hebrew "עורף" -> MUST be {"verdict":"fix","span":"prev","en":"turn his back"} (NEVER span:"self", which leaves "להפנות turn his back"!)
+     * prev_word "יותר" + hebrew "טוב" -> MUST be {"verdict":"fix","span":"prev","en":"better"} (NEVER span:"self", which leaves "יותר better"!)
+     * prev_word "אנחת" + hebrew "רווחה" -> MUST be {"verdict":"fix","span":"prev","en":"sigh of relief"} (NEVER "אנחת relief"!)
+     * hebrew "מערכת" + next_word "יחסים" -> {"verdict":"fix","span":"next","en":"relationship"}
+     * prev_word "עומד" + hebrew "להפסיד" -> {"verdict":"fix","span":"self","en":"to lose"} (keep "to" for Hebrew infinitive ל-!)
+1. PREFER "fix" OVER "reject" FOR CONTENT WORDS: Judge "woven". If [hebrew] is a real content word whose dictionary guess had the wrong sense/tense (e.g. "אולם" -> "hall"; "דאגה" -> "concern"; "האחרונים" -> "recent"), return "fix" with accurate English and set "lvl" ("A1".."C2") to the English word's true CEFR level! Reserve "reject" ONLY for proper names, pure particles, or 3+ word Hebrew idioms that cannot fit in span="prev"|"next".
+2. PREFIX RULE: When "prefix" is non-empty (e.g. "ב" -> shown as "ב-[en]"), that Hebrew prefix stays on screen! "en" must translate ONLY "stem", without English prepositions/articles ("in", "of", "to", "from", "the").
+3. CONTENT VOCABULARY ONLY: Never return "fix" with bare English function words ("of", "in", "to", "for", "with", "the", "is", "are", "this", "that", "it", "so").
+4. PROPER NAMES (for kind="word" ONLY): Reject standalone person/place/org names (e.g. "מאיר כהן" -> reject "מאיר").
 
-Return JSON {"results":[{"i":0,"verdict":"keep"|"fix"|"reject","span"?:"self"|"prev"|"next","en"?:string}]} covering every candidate index "i".`;
+Return JSON {"results":[{"i":0,"verdict":"keep"|"fix"|"reject","span":"self"|"prev"|"next","lvl"?:"A1".."C2","en"?:string}]} covering every candidate index "i".`;
 
 const NANO_RESPONSE_SCHEMA = {
   type: "object",
@@ -74,9 +80,10 @@ const GEMINI_API_SCHEMA = {
           i: { type: "INTEGER" },
           verdict: { type: "STRING", enum: ["keep", "fix", "reject"] },
           span: { type: "STRING", enum: ["self", "prev", "next"] },
+          lvl: { type: "STRING", enum: ["A1", "A2", "B1", "B2", "C1", "C2"] },
           en: { type: "STRING" }
         },
-        required: ["i", "verdict"]
+        required: ["i", "verdict", "span"]
       }
     }
   },
@@ -119,6 +126,9 @@ if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged)
       modelDiscoveryPromise = null;
       lastAiError = "";
       itemCache.clear();
+      if (chrome.storage && chrome.storage.local) {
+        chrome.storage.local.remove("lwCachedModels");
+      }
     }
   });
 }
@@ -175,6 +185,23 @@ async function resolveGeminiModels(apiKey, forceRefresh = false) {
   if (rankedApiModels.length > 0 && !forceRefresh) return rankedApiModels;
   if (modelDiscoveryPromise && !forceRefresh) return modelDiscoveryPromise;
 
+  // Fast cold-start recovery: reuse persisted model list (12h TTL) so waking MV3 worker skips GET /models!
+  if (!forceRefresh && chrome.storage && chrome.storage.local) {
+    const cached = await new Promise((resolve) => {
+      chrome.storage.local.get({ lwCachedModels: null }, (d) => resolve(d && d.lwCachedModels));
+    });
+    if (
+      cached &&
+      Array.isArray(cached.models) &&
+      cached.models.length > 0 &&
+      Date.now() - (cached.ts || 0) < 12 * 3600 * 1000
+    ) {
+      rankedApiModels = cached.models;
+      activeApiModel = cached.active || cached.models[0];
+      return rankedApiModels;
+    }
+  }
+
   modelDiscoveryPromise = (async () => {
     const resp = await fetch(`${GEMINI_API_BASE}/models?pageSize=100`, {
       method: "GET",
@@ -218,6 +245,11 @@ async function resolveGeminiModels(apiKey, forceRefresh = false) {
     if (!activeApiModel || !top.includes(activeApiModel)) {
       activeApiModel = top[0];
       activeConfigMode = "schema";
+    }
+    if (chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({
+        lwCachedModels: { models: rankedApiModels, active: activeApiModel, ts: Date.now() }
+      });
     }
     return rankedApiModels;
   })();
@@ -308,7 +340,7 @@ function toBatchRequest(req) {
 function buildApiBatchPrompt(batch) {
   const hasWordItems = batch.items.some((it) => it.kind !== "sentence");
   const payload = {
-    contexts: batch.contexts,
+    contexts: batch.contexts.map((c) => (c && c.length > 420 ? c.slice(0, 420) : c)),
     name_hints: hasWordItems ? batch.nameHints || [] : [],
     candidates: batch.items.map((it) =>
       it.kind === "sentence"
@@ -327,7 +359,6 @@ function buildApiBatchPrompt(batch) {
             prefix: it.prefix || "",
             stem: it.stem || it.he,
             english: it.en,
-            around: it.around || "",
             woven: it.woven || "",
             prev_word: it.prevWord || "",
             next_word: it.nextWord || "",
@@ -335,7 +366,7 @@ function buildApiBatchPrompt(batch) {
           }
     )
   };
-  return `Return JSON {"results":[{"i":number,"verdict":"keep"|"fix"|"reject","en"?:string}]} for all candidates:\n${JSON.stringify(payload)}`;
+  return `Return JSON {"results":[{"i":number,"verdict":"keep"|"fix"|"reject","span":"self"|"prev"|"next","lvl"?:"A1".."C2","en"?:string}]}:\n${JSON.stringify(payload)}`;
 }
 
 function buildNanoSinglePrompt(batch) {
@@ -376,6 +407,8 @@ function parseModelJson(raw) {
   }
 }
 
+const VALID_CEFR = new Set(["A1", "A2", "B1", "B2", "C1", "C2"]);
+
 function normalizeResults(request, parsed, fallbackKeepRegular = false) {
   const items = (request && request.items) || [];
   const itemByIdx = new Map(items.map((it) => [it.i, it]));
@@ -385,17 +418,17 @@ function normalizeResults(request, parsed, fallbackKeepRegular = false) {
     if (typeof r.i !== "number") continue;
     const item = itemByIdx.get(r.i) || {};
     const prefix = item.prefix || "";
+    const lvl = VALID_CEFR.has(r.lvl) ? r.lvl : undefined;
     let verdict = r.verdict;
     let en = typeof r.en === "string" ? r.en.trim() : "";
 
     if (item.kind === "sentence") {
       if (verdict !== "reject" && en.length >= 2 && en.length <= 900 && /[A-Za-z]/.test(en) && !/[<>]/.test(en)) {
-        // Strip trailing comma/period if the Hebrew clause didn't end with one (delimiter is outside <bdi>)
         const heTrim = ((item.he || "") + "").trim();
         if (!/[.!?;:,]$/.test(heTrim)) {
           en = en.replace(/[.,;:]+$/, "").trim();
         }
-        byIdx.set(r.i, { i: r.i, verdict: "fix", en });
+        byIdx.set(r.i, { i: r.i, verdict: "fix", en, lvl });
       } else {
         byIdx.set(r.i, { i: r.i, verdict: "reject" });
       }
@@ -403,8 +436,24 @@ function normalizeResults(request, parsed, fallbackKeepRegular = false) {
     }
 
     if (verdict === "fix") {
-      // v3.3: dynamic phrase expansion — merge with ONE adjacent Hebrew word
-      const span = r.span === "prev" || r.span === "next" ? r.span : "self";
+      let span = r.span === "prev" || r.span === "next" ? r.span : "self";
+
+      // Deterministic guard 1: "יותר" + English comparative ("better", "faster", "more ...") MUST absorb "יותר"!
+      if (
+        span === "self" &&
+        item.prevWord === "יותר" &&
+        /^(better|worse|more\b|less\b|fewer\b|[a-z]{3,}er)$/i.test(en)
+      ) {
+        span = "prev";
+      }
+
+      // Deterministic guard 2: a 1-word Hebrew token cannot become a 3+ word English idiom ("turn his back")
+      // with span="self" (that means the model translated prev_word+hebrew without setting span="prev"|"next")!
+      if (span === "self" && !(item.he || "").includes(" ") && en.split(/\s+/).length >= 3) {
+        byIdx.set(r.i, { i: r.i, verdict: "reject" });
+        continue;
+      }
+
       const neighbor = span === "prev" ? item.prevWord : span === "next" ? item.nextWord : "";
       if (span !== "self") {
         const okPhrase =
@@ -414,17 +463,15 @@ function normalizeResults(request, parsed, fallbackKeepRegular = false) {
           en.split(/\s+/).length <= 5 &&
           !ENGLISH_FUNCTION_WORDS.has(en.toLowerCase());
         if (okPhrase) {
-          byIdx.set(r.i, { i: r.i, verdict: "fix", span, en });
+          byIdx.set(r.i, { i: r.i, verdict: "fix", span, en, lvl });
         } else {
           byIdx.set(r.i, { i: r.i, verdict: "reject" });
         }
         continue;
       }
-      // Strip duplicate leading "the " when Hebrew "ה-" prefix is already rendered before the slot
       if (prefix.endsWith("ה") && /^the\s+/i.test(en)) {
         en = en.replace(/^the\s+/i, "").trim();
       }
-      // Reject if model translated a preposition prefix ("ב"/"ל"/"מ"/"כ") into an English preposition ("ב-in ...", "ב-of")
       if (prefix && /^(in|at|on|of|to|for|from|by|with|as)\b/i.test(en)) {
         verdict = "reject";
         en = "";
@@ -440,7 +487,7 @@ function normalizeResults(request, parsed, fallbackKeepRegular = false) {
     }
 
     if (!["keep", "fix", "reject"].includes(verdict)) continue;
-    byIdx.set(r.i, { i: r.i, verdict, en: verdict === "fix" ? en : undefined });
+    byIdx.set(r.i, { i: r.i, verdict, en: verdict === "fix" ? en : undefined, lvl });
   }
   return items.map((it) => {
     if (byIdx.has(it.i)) return byIdx.get(it.i);
@@ -627,7 +674,7 @@ async function reviewBatch(rawRequest) {
     const key = `${provider}|${kind}|${it.level || ""}|${posKey}|${it.prefix || ""}|${it.prevWord || ""}|${it.he}|${it.nextWord || ""}|${it.en}`;
     const hit = cacheGet(key);
     if (hit) {
-      finalByIdx.set(it.i, { i: it.i, verdict: hit.verdict, span: hit.span, en: hit.en });
+      finalByIdx.set(it.i, { i: it.i, verdict: hit.verdict, span: hit.span, lvl: hit.lvl, en: hit.en });
     } else {
       let compactC = usedCtxMap.get(it.c || 0);
       if (compactC === undefined) {
@@ -708,7 +755,7 @@ async function reviewBatch(rawRequest) {
     const item = uncachedItems[k];
     const res = freshResults[k] || { i: item.i, verdict: "reject" };
     if (shouldCache) {
-      cacheSet(item._cacheKey, { verdict: res.verdict, span: res.span, en: res.en });
+      cacheSet(item._cacheKey, { verdict: res.verdict, span: res.span, lvl: res.lvl, en: res.en });
     }
     finalByIdx.set(item.i, res);
   }

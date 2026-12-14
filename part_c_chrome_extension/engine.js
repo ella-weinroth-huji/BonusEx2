@@ -295,27 +295,30 @@
    *   Diglot text weaves everyday vocabulary alongside target-level vocabulary!
    */
   function computeCefrFit(entryLevel, targetLevel, contextScore, isCachedForPractice, density = 0.16) {
-    if (isCachedForPractice) return 0.98;
-
     const wIdx = levelIndex(entryLevel);
     const tIdx = levelIndex(targetLevel);
     const diff = wIdx - tIdx;
 
+    if (isCachedForPractice) {
+      // Don't inject C1/C2 clicked words when user explicitly switched down to A1/A2!
+      return diff > 2 ? -1 : 0.98;
+    }
+
     if (diff > 1) {
-      return density >= 0.25 && diff === 2 && contextScore >= 0.50 ? 0.54 : -1;
+      return density >= 0.25 && diff === 2 && contextScore >= 0.50 ? 0.52 : -1;
     }
     if (diff === 1) {
-      return contextScore >= 0.40 ? 0.78 : -1;      // Krashen (i+1) stretch
+      return contextScore >= 0.40 ? 0.80 : -1;      // Krashen (i+1) stretch
     }
-    if (diff === 0) return 1.00;                    // Exact chosen CEFR level (always picked first!)
+    if (diff === 0) return 1.00;                    // Exact chosen CEFR level (strictly dominates!)
     if (diff === -1) return 0.86;                   // Adjacent lower level
-    if (diff === -2) return 0.64;                   // 2 levels below
+    if (diff === -2) return 0.56;                   // 2 levels below
 
-    // 3+ levels below: blocked at low density (<=15%), unlocked above 15% so 25%-45% density
-    // can fill remaining slots with everyday vocabulary after all target-level words are picked!
-    if (density > 0.15) {
-      const unlock = Math.min(1, (density - 0.15) / 0.30);
-      return 0.44 + 0.34 * unlock;
+    // 3+ levels below (e.g. A1 words when user chose B2/C1/C2): kept strictly below target-band
+    // scores (0.24..0.40) so they ONLY fill leftover slots after all B1/B2/C1 words are chosen!
+    if (density > 0.18) {
+      const unlock = Math.min(1, (density - 0.18) / 0.30);
+      return 0.24 + 0.16 * unlock;
     }
     return -1;
   }
@@ -746,7 +749,36 @@
         }
       }
 
+      // Second pass: if a comma-less clause is STILL long (> 11 words), split at Hebrew clausal conjunctions
+      // (e.g. "והאם", "ואם", "כאשר", "בנוגע ל", "לאחר ש", "כדי ש", "משום ש", "למרות ש", "תוך ")
+      const conjSplit = [];
+      const conjThreshold = Math.max(11, maxWordsBeforeSplit);
+      const conjRe = /\s+(?=(?:והאם\s|ואם\s|כאשר\s|בנוגע ל|לאחר ש|כדי ש|משום ש|למרות ש|בזמן ש|אלא ש|שכן\s|תוך ))/g;
       for (const item of merged) {
+        if (countHebrewWords(item.body) <= conjThreshold) {
+          conjSplit.push(item);
+          continue;
+        }
+        let cLast = 0;
+        let cm;
+        const subPieces = [];
+        while ((cm = conjRe.exec(item.body)) !== null) {
+          const left = item.body.slice(cLast, cm.index);
+          const rightRem = item.body.slice(cm.index + cm[0].length);
+          if (countHebrewWords(left) >= 5 && countHebrewWords(rightRem) >= 5) {
+            subPieces.push({ body: left, sep: cm[0] });
+            cLast = cm.index + cm[0].length;
+          }
+        }
+        if (subPieces.length === 0) {
+          conjSplit.push(item);
+        } else {
+          subPieces.push({ body: item.body.slice(cLast), sep: item.sep });
+          conjSplit.push(...subPieces);
+        }
+      }
+
+      for (const item of conjSplit) {
         const full = item.body + item.sep;
         const leadWs = (item.body.match(/^[\s,:;–—-]+/) || [""])[0];
         const endPunctMatch = item.body.match(/([.!?]+)$/);
@@ -773,7 +805,8 @@
     const wordCache = wordCacheInput || {};
     const pageCounts = pageCountsInput || new Map();
     const density = Math.max(0.04, Math.min(1.0, Number(settings.density) || 0.16));
-    const canImmerseSentences = Boolean(settings.allowSentenceImmersion) && density > 0.45;
+    const sentenceStart = levelIndex(settings.targetLevel) <= 1 ? 0.58 : 0.45;
+    const canImmerseSentences = Boolean(settings.allowSentenceImmersion) && density > sentenceStart;
     const minTextLen = canImmerseSentences && density >= 0.86 ? 2 : 6;
 
     if (!settings.enabled || !text || text.length < minTextLen || !/[\u0590-\u05FF]/.test(text)) {
@@ -782,16 +815,17 @@
 
     if (!canImmerseSentences) {
       const compensated = settings.compensateAiRejections
-        ? Math.min(0.58, density * 1.28)
+        ? Math.min(0.58, density * 1.25)
         : density;
       return planWordWeaveSpan(text, settings, wordCache, pageCounts, pageBudgetInput, compensated);
     }
 
-    // Stage 3 (46%..85%): split >10-word sentences into logical clauses.
-    // Stage 4 (86%..100%): translate even 1-2 word inline spans, and at >=95% keep full sentences cohesive!
-    const sentenceShare = density >= 0.96 ? 1.0 : Math.min(1.0, (density - 0.45) / 0.52);
+    // Stage 3: split >10-word sentences into logical clauses (by commas AND Hebrew conjunctions).
+    // Stage 4 (86%..100%): translate even 1-2 word inline spans, and at >=95% keep sentences up to 20 words cohesive!
+    const sentenceShare =
+      density >= 0.96 ? 1.0 : Math.min(1.0, (density - sentenceStart) / (0.97 - sentenceStart));
     const minClauseWords = density >= 0.86 ? 1 : 4;
-    const maxWordsBeforeSplit = density >= 0.95 ? 24 : 10;
+    const maxWordsBeforeSplit = density >= 0.95 ? 20 : 10;
 
     const clauses = splitIntoLogicalClauses(text, maxWordsBeforeSplit);
     const allSegments = [];

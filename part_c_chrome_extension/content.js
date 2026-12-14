@@ -185,7 +185,7 @@
 
   function scheduleBatchPump() {
     if (batchPumpTimer) return;
-    const delay = aiProvider === "gemini-api" ? 60 : 10;
+    const delay = aiProvider === "gemini-api" ? 25 : 10;
     batchPumpTimer = setTimeout(() => {
       batchPumpTimer = null;
       pumpReviewQueue();
@@ -223,7 +223,9 @@
     }
   }
 
-  /** Readable context for the LLM: the surrounding block's ORIGINAL Hebrew text. */
+  let blockContextCache = new WeakMap();
+
+  /** Readable context for the LLM: the surrounding block's ORIGINAL Hebrew text (cached per block). */
   function getReviewContext(chunk) {
     const original = chunk.getAttribute("data-lw-original") || "";
     const block =
@@ -231,16 +233,22 @@
       chunk.parentElement;
     let text = original;
     if (block) {
-      const clone = block.cloneNode(true);
-      for (const c of clone.querySelectorAll("span.langweave-chunk")) {
-        c.replaceWith(document.createTextNode(c.getAttribute("data-lw-original") || ""));
+      if (blockContextCache.has(block)) {
+        text = blockContextCache.get(block);
+      } else {
+        const clone = block.cloneNode(true);
+        for (const c of clone.querySelectorAll("span.langweave-chunk")) {
+          c.replaceWith(document.createTextNode(c.getAttribute("data-lw-original") || ""));
+        }
+        text = (clone.textContent || original).replace(/\s+/g, " ").trim();
+        blockContextCache.set(block, text);
       }
-      text = clone.textContent || original;
+    } else {
+      text = text.replace(/\s+/g, " ").trim();
     }
-    text = text.replace(/\s+/g, " ").trim();
     if (text.length > REVIEW_CONTEXT_MAX) {
       const at = Math.max(0, text.indexOf(original.replace(/\s+/g, " ").trim()));
-      const start = Math.max(0, at - 250);
+      const start = Math.max(0, at - 180);
       text = text.slice(start, start + REVIEW_CONTEXT_MAX);
     }
     return text;
@@ -588,6 +596,13 @@
             chip.dataset.english = r.en;
           }
           if (chip) {
+            if (r.lvl) {
+              chip.dataset.level = r.lvl;
+              slot.dataset.level = r.lvl;
+              chip.title = isSentence
+                ? `לחץ למקור בעברית (רמת המשפט: ${r.lvl})`
+                : `לחץ לתרגום (${r.lvl})`;
+            }
             chip.dataset.aiVerdict = isSentence ? "sentence" : r.verdict;
             if (provider) chip.dataset.aiProvider = provider;
           }
@@ -624,17 +639,20 @@
   function chunkPriority(chunk) {
     const rect = chunk.getBoundingClientRect();
     const vh = window.innerHeight || 800;
-    const inView = rect.bottom > 0 && rect.top < vh ? 0 : 10;
-    const isArticleBlock = chunk.closest("p, article, blockquote, li, h1, h2, h3") ? 0 : 3;
-    return inView + isArticleBlock;
+    const inView = rect.bottom > 0 && rect.top < vh ? 0 : 10000;
+    const isArticleBlock = chunk.closest("p, article, blockquote, li, h1, h2, h3") ? 0 : 3000;
+    // Sort strictly top-to-bottom within the viewport so the paragraph at eye level renders first!
+    const yOrder = Math.max(0, Math.min(2500, Math.round(rect.top)));
+    return inView + isArticleBlock + yOrder;
   }
 
   function pumpReviewQueue() {
     const isApi = aiProvider === "gemini-api";
-    const maxConcurrency = isApi ? 2 : 1;
-    const maxItemsPerBatch = isApi ? 36 : 999;
-    const maxChunksPerBatch = isApi ? 20 : 1;
-    const timeoutMs = isApi ? 12000 : 15000;
+    // Fast parallel micro-batches (12 items x 3 concurrent) -> first visible paragraph renders in ~0.5s!
+    const maxConcurrency = isApi ? 3 : 1;
+    const maxItemsPerBatch = isApi ? 12 : 999;
+    const maxChunksPerBatch = isApi ? 6 : 1;
+    const timeoutMs = isApi ? 10000 : 15000;
     const gen = renderGeneration;
 
     if (reviewQueue.length > 1) {
@@ -1122,6 +1140,7 @@
     if (reviewObserver) reviewObserver.disconnect();
     pendingMutationRoots.clear();
     processedTextNodes = new WeakSet();
+    blockContextCache = new WeakMap();
     pageWordCounts = new Map();
     pageBudget = { wordCarry: 0, sentenceCarry: 0 };
     closeTooltip();
@@ -1226,7 +1245,12 @@
     const aiEl = tip.querySelector(".lw-ai-note");
     const providerLabel = data.aiProvider === "gemini-api" ? "Gemini Flash-Lite" : "Gemini Nano";
     if (data.aiVerdict === "sentence") {
-      aiEl.textContent = `✓ תורגם לרמת ${data.level} ע״י ${providerLabel}`;
+      const targetLvl = currentSettings.targetLevel || "B2";
+      const actualLvl = data.level || targetLvl;
+      aiEl.textContent =
+        actualLvl !== targetLvl
+          ? `✓ הותאם ליעד ${targetLvl} (רמת המשפט בפועל: ${actualLvl}) • ${providerLabel}`
+          : `✓ תורגם והותאם לרמת ${actualLvl} • ${providerLabel}`;
     } else if (data.aiVerdict === "keep") {
       aiEl.textContent = `✓ אומת בהקשר המשפט ע״י ${providerLabel}`;
     } else if (data.aiVerdict === "fix") {

@@ -222,14 +222,20 @@ span.langweave-slot.lw-pending > bdi.langweave-word {
   margin: -4px 0 8px;
 }
 
-/* ---- v3: Stage 3 & 4 full-sentence immersion styling (wraps naturally across lines) ---- */
-bdi.langweave-word.langweave-sentence {
+/* ---- v3: Stage 3 & 4 clause/sentence styling (calm neutral reading highlight, NOT fake single-word A1 green!) ---- */
+bdi.langweave-word.langweave-sentence,
+bdi.langweave-word.langweave-sentence[data-level] {
   display: inline;
   font-weight: 500;
   padding: 1px 4px;
   border-radius: 4px;
-  border-bottom-width: 1.5px;
+  background: rgba(148, 163, 184, 0.14);
+  border-bottom: 1.5px solid rgba(100, 116, 139, 0.45);
   line-height: inherit;
+}
+
+bdi.langweave-word.langweave-sentence:hover {
+  background: rgba(148, 163, 184, 0.25);
 }
 
 /* Clean LTR alignment when an entire paragraph/block has been immersed in English */
