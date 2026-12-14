@@ -218,6 +218,60 @@
     return text;
   }
 
+  /**
+   * Build the exact ~5-word window around `targetSlot` (even across sibling <a>/<span> elements)
+   * PLUS a preview of how the woven Hebrew+English phrase (`ב-[height] של`) will actually read.
+   */
+  function buildSlotWindow(chunk, targetSlot) {
+    let before = "";
+    let after = "";
+    let seen = false;
+    const root =
+      targetSlot.closest("p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, figcaption, dd") ||
+      chunk;
+
+    function walk(node) {
+      if (node === targetSlot) {
+        seen = true;
+        return;
+      }
+      if (node.nodeType === Node.ELEMENT_NODE && node.classList.contains("langweave-slot")) {
+        const txt = node.dataset.he || "";
+        if (!seen) before += txt;
+        else if (after.length < 70) after += txt;
+        return;
+      }
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (!seen) before += node.nodeValue || "";
+        else if (after.length < 70) after += node.nodeValue || "";
+        return;
+      }
+      for (let c = node.firstChild; c; c = c.nextSibling) {
+        walk(c);
+        if (seen && after.length >= 70) break;
+      }
+    }
+    walk(root);
+
+    before = before.replace(/\s+/g, " ");
+    after = after.replace(/\s+/g, " ");
+    if (before.length > 48) {
+      const cut = before.indexOf(" ", before.length - 48);
+      before = cut !== -1 ? before.slice(cut + 1) : before.slice(-48);
+    }
+    if (after.length > 48) {
+      const cut = after.lastIndexOf(" ", 48);
+      after = cut > 12 ? after.slice(0, cut) : after.slice(0, 48);
+    }
+
+    const he = targetSlot.dataset.he || "";
+    const en = targetSlot.dataset.en || "";
+    const prefix = targetSlot.dataset.prefix || "";
+    const around = `${before}[${he}]${after}`.trim();
+    const woven = `${before}${prefix ? `${prefix}-` : ""}[${en}]${after}`.trim();
+    return { around, woven };
+  }
+
   function setSlotState(slot, showHebrew) {
     slot.classList.toggle("lw-show-he", showHebrew);
     slot.classList.remove("lw-pending");
@@ -337,12 +391,17 @@
 
         for (const slot of slots) {
           const i = batchSlots.length;
+          const win = buildSlotWindow(nextChunk, slot);
           batchSlots.push(slot);
           items.push({
             i,
             c: cIdx,
             he: slot.dataset.he,
+            stem: slot.dataset.stem || slot.dataset.he,
+            prefix: slot.dataset.prefix || "",
             en: slot.dataset.en,
+            around: win.around,
+            woven: win.woven,
             possibleName: slot.dataset.nameSuspect === "true"
           });
         }
@@ -551,6 +610,10 @@
         const slot = document.createElement("span");
         slot.className = "langweave-slot";
         slot.dataset.he = seg.originalHebrew;
+        slot.dataset.prefix = seg.prefix || "";
+        slot.dataset.stem = seg.prefix
+          ? seg.originalHebrew.slice(seg.prefix.length)
+          : seg.originalHebrew;
         slot.dataset.en = seg.english;
         slot.dataset.nameSuspect = seg.nameSuspect ? "true" : "false";
         if (aiActive) {

@@ -188,6 +188,34 @@
   }
 
   /**
+   * Guard common Hebrew bound multi-word collocations where replacing 1 word alone
+   * breaks the expression (e.g. "קודם לכן" -> NOT "קודם therefore", "בגובה של" -> NOT "ב-height של").
+   */
+  function isPartOfFixedCollocation(words, idx, singleMatch) {
+    const w = words[idx] || "";
+    const prev = idx > 0 ? words[idx - 1] : "";
+    const next = idx + 1 < words.length ? words[idx + 1] : "";
+    const stem = (singleMatch && singleMatch.stem) || w;
+
+    if (w === "לכן" && prev === "קודם") return true;
+    if ((w === "כן" || w === "מכן") && ["כמו", "לפני", "אחרי", "לאחר", "פי", "על", "גם"].includes(prev)) return true;
+    if ((w === "בגובה" || stem === "גובה") && next === "של") return true;
+    if (stem === "מנת" && prev === "על") return true;
+    if (w === "על" && (next === "מנת" || next === "ידי" || next === "פי")) return true;
+    if (stem === "ידי" && ["על", "בא", "באה", "באו", "באים"].includes(prev)) return true;
+    if (w === "לידי" && next === "ביטוי") return true;
+    if (stem === "ביטוי" && prev === "לידי") return true;
+    if (w === "בסופו" && next === "של") return true;
+    if ((w === "מאות" || w === "עשרות") && (next === "אלפי" || next === "אלפים" || next === "מיליוני")) return true;
+    if (w === "אלפי" && (prev === "מאות" || prev === "עשרות")) return true;
+    if (w === "זאת" && ["עם", "למרות", "בכל"].includes(prev)) return true;
+    if (stem === "בית" && ["הלבן", "משפט", "המשפט", "חולים", "החולים", "כנסת", "הכנסת", "קברות", "הספר"].includes(next)) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Estimate how easy it is to infer `entry` from surrounding Hebrew context.
    */
   function computeContextClarity(entry, sentenceHebrewWords, candidateWordIdx) {
@@ -352,7 +380,7 @@
       }
 
       const single = matchSingleHebrewToken(firstClean);
-      if (single) {
+      if (single && !isPartOfFixedCollocation(normalizedHebrewWords, wIdx, single)) {
         candidates.push({
           entry: single.entry,
           prefix: single.prefix,

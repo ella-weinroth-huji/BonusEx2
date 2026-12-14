@@ -13,26 +13,38 @@ const MODEL_OPTIONS = {
 };
 
 // Compact pure-ASCII system prompt for on-device Gemini Nano (fast prefill, no language-filter trip).
-const NANO_SYSTEM_PROMPT = `You review candidate English translations inside a Hebrew sentence.
-For each candidate {"i","hebrew","english","possible_name"} return {"i","verdict":"keep"|"fix"|"reject","en"?:string}:
-- "keep": "english" fits "hebrew" in this sentence.
-- "fix": regular word, better English (1-3 words) in "en".
-- "reject": person/place/org name, pronoun, bad prefix split, or idiom.`;
+const NANO_SYSTEM_PROMPT = `You review candidate English word substitutions inside a Hebrew sentence (Diglot Weave).
+Each candidate shows "around" (Hebrew words around [hebrew]) and "woven" (how the mixed Hebrew+English text will actually read on screen, including any Hebrew prefix like "b-").
+Return {"i","verdict":"keep"|"fix"|"reject","en"?:string}:
+- "keep": "woven" reads naturally and "english" accurately translates the standalone content word.
+- "fix": standalone content word (noun/verb/adjective/adverb), put a better English content word (1-2 words, no prepositions/articles) in "en".
+- "reject": person/place/org name, multi-word Hebrew collocation/idiom that breaks when 1 word is replaced, pronoun/function word, or awkward prefix+[en].`;
 
 // Rich system prompt for cloud Gemini Flash-Lite / Flash.
-const API_SYSTEM_PROMPT = `You review candidate word translations for a browser extension that replaces selected Hebrew words with English inside Hebrew articles.
-Each candidate has index "i", context index "c" (referring to contexts[c]), "hebrew", "english", and "possible_name".
+const API_SYSTEM_PROMPT = `You review candidate English word substitutions for a Diglot Weave browser extension that replaces selected Hebrew CONTENT words with English INSIDE an otherwise Hebrew sentence.
 
-Return JSON of the exact form {"results":[{"i":0,"verdict":"keep"}]} with one entry per candidate:
-- "keep": "english" is an accurate, natural translation of "hebrew" AS USED in contexts[c].
-- "fix": "hebrew" is a regular translatable content word, but a different English word (1-3 words, matching tense/number/meaning in context, lowercase unless proper noun like "Thursday") fits much better. Include "en": "<better english>".
-- "reject": "hebrew" is part of a person's name, surname, place, political party/Hasidic court/organization, pronoun/demonstrative (e.g. "האלה" = these, NOT goddess), clitic/preposition form (e.g. "בפיו" = in his mouth, NOT phew), or idiom that breaks when translated alone.
+For each candidate you receive:
+- "c": index into contexts[c] (full paragraph)
+- "hebrew": full Hebrew token, "prefix": attached Hebrew prefix kept on screen (e.g. "ב", "ה", "ל", "מ", or ""), "stem": Hebrew stem being replaced
+- "english": dictionary guess
+- "around": exact local Hebrew window around [hebrew]
+- "woven": exact mixed Hebrew+English text that the user will see on screen if kept!
 
-Examples:
-- "מאיר כהן": "מאיר" -> {"i":0,"verdict":"reject"}
-- "אתמול (חמישי)": "חמישי" -> {"i":1,"verdict":"fix","en":"Thursday"}
-- "אפשר היה לראות": "לראות" -> {"i":2,"verdict":"fix","en":"see"}
-- "מוכר היטב": "מוכר" -> {"i":3,"verdict":"fix","en":"familiar"}`;
+CRITICAL RULES — judge "around" and "woven":
+1. DIGLOT WEAVE / COLLOCATION RULE: The surrounding Hebrew words stay in Hebrew! If [hebrew] is part of a bound multi-word Hebrew expression, idiom, or compound where replacing only that single word breaks the Hebrew phrase, you MUST return "reject".
+   - "כמה שעות קודם [לכן]" -> "קודם לכן" means "earlier"; "קודם [therefore]" is broken -> "reject"!
+   - "החזר מס [בגובה] של מאות אלפים" -> "בגובה של" means "in the amount of"; "ב-[height] של" or "ב-[of] של" is broken -> "reject"!
+   - Other bound phrases to ALWAYS reject: "על מנת", "אף על פי כן", "לידי ביטוי", "בסופו של דבר", "הבית הלבן", "בית המשפט", "יחד עם זאת".
+2. PREFIX RULE: When "prefix" is non-empty (e.g. "ב" -> shown as "ב-[en]"), the Hebrew prefix remains visible before the English word!
+   - "en" must translate ONLY "stem", NEVER include English prepositions or articles ("in", "of", "to", "from", "at", "the", "a").
+   - If "prefix-[en]" is ungrammatical or unnatural in context, return "reject".
+3. CONTENT VOCABULARY ONLY: Only approve real vocabulary content words (nouns, verbs, adjectives, meaningful adverbs). NEVER return "fix" with English function words/prepositions/articles/auxiliaries ("of", "in", "to", "for", "with", "by", "at", "on", "as", "the", "is", "are", "this", "that", "these", "it", "so"). Return "reject" instead.
+4. PROPER NAMES: Reject all person names, surnames, places, parties, organizations, brands (e.g. "מאיר כהן" -> reject "מאיר"; "מגור" -> reject).
+
+Verdicts (JSON {"results":[{"i":0,"verdict":"keep"|"fix"|"reject","en"?:string}]}):
+- "keep": "english" is accurate in context AND "woven" works cleanly.
+- "fix": standalone content word, put the accurate English content word (1-2 words, matching tense/plurality, lowercase unless proper noun like "Thursday") in "en".
+- "reject": anything else (when in doubt, prefer "reject" over an awkward weave!).`;
 
 const NANO_RESPONSE_SCHEMA = {
   type: "object",
@@ -298,7 +310,11 @@ function buildApiBatchPrompt(batch) {
       i: it.i,
       c: it.c || 0,
       hebrew: it.he,
+      prefix: it.prefix || "",
+      stem: it.stem || it.he,
       english: it.en,
+      around: it.around || "",
+      woven: it.woven || "",
       possible_name: Boolean(it.possibleName)
     }))
   };
@@ -312,12 +328,25 @@ function buildNanoSinglePrompt(batch) {
     candidates: batch.items.map((it) => ({
       i: it.i,
       hebrew: it.he,
+      prefix: it.prefix || "",
       english: it.en,
+      around: it.around || "",
+      woven: it.woven || "",
       possible_name: Boolean(it.possibleName)
     }))
   };
   return `JSON only:\n${JSON.stringify(payload)}`;
 }
+
+// Never allow bare English function words / prepositions / articles as vocabulary replacements (e.g. "ב-of של").
+const ENGLISH_FUNCTION_WORDS = new Set([
+  "of", "in", "on", "at", "to", "for", "from", "with", "by", "as", "into", "onto", "upon",
+  "the", "a", "an", "is", "am", "are", "was", "were", "be", "been", "being",
+  "do", "does", "did", "have", "has", "had", "will", "would", "can", "could", "may", "might",
+  "this", "that", "these", "those", "it", "its", "he", "she", "they", "we", "you", "i",
+  "me", "him", "her", "them", "us", "my", "his", "our", "their", "your",
+  "or", "and", "but", "if", "so", "than", "then", "there", "here", "who", "whom", "whose", "which", "what", "not", "no", "yes"
+]);
 
 function parseModelJson(raw) {
   const trimmed = (raw || "").trim();
@@ -332,15 +361,36 @@ function parseModelJson(raw) {
 
 function normalizeResults(request, parsed, fallbackKeepRegular = false) {
   const items = (request && request.items) || [];
+  const itemByIdx = new Map(items.map((it) => [it.i, it]));
   const byIdx = new Map();
+
   for (const r of (parsed && parsed.results) || []) {
     if (typeof r.i !== "number") continue;
+    const item = itemByIdx.get(r.i) || {};
+    const prefix = item.prefix || "";
     let verdict = r.verdict;
     let en = typeof r.en === "string" ? r.en.trim() : "";
-    if (verdict === "fix" && (!en || !/^[A-Za-z][A-Za-z '\-]{0,40}$/.test(en))) {
-      verdict = fallbackKeepRegular ? "keep" : "reject";
-      en = "";
+
+    if (verdict === "fix") {
+      // Strip duplicate leading "the " when Hebrew "ה-" prefix is already rendered before the slot
+      if (prefix.endsWith("ה") && /^the\s+/i.test(en)) {
+        en = en.replace(/^the\s+/i, "").trim();
+      }
+      // Reject if model translated a preposition prefix ("ב"/"ל"/"מ"/"כ") into an English preposition ("ב-in ...", "ב-of")
+      if (prefix && /^(in|at|on|of|to|for|from|by|with|as)\b/i.test(en)) {
+        verdict = "reject";
+        en = "";
+      } else if (!en || !/^[A-Za-z][A-Za-z '\-]{0,40}$/.test(en) || ENGLISH_FUNCTION_WORDS.has(en.toLowerCase())) {
+        verdict = "reject";
+        en = "";
+      }
+    } else if (verdict === "keep") {
+      const origEn = ((item.en || "") + "").trim().toLowerCase();
+      if (ENGLISH_FUNCTION_WORDS.has(origEn)) {
+        verdict = "reject";
+      }
     }
+
     if (!["keep", "fix", "reject"].includes(verdict)) continue;
     byIdx.set(r.i, { i: r.i, verdict, en: verdict === "fix" ? en : undefined });
   }
@@ -504,7 +554,8 @@ async function reviewBatch(rawRequest) {
 
   for (const it of batch.items) {
     const ctxText = batch.contexts[it.c || 0] || "";
-    const key = `${provider}|${ctxText}|${it.he}|${it.en}`;
+    const posKey = it.around || ctxText;
+    const key = `${provider}|${posKey}|${it.prefix || ""}|${it.he}|${it.en}`;
     const hit = cacheGet(key);
     if (hit) {
       finalByIdx.set(it.i, { i: it.i, verdict: hit.verdict, en: hit.en });
