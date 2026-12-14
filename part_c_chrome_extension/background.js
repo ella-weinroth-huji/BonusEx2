@@ -40,11 +40,12 @@ CRITICAL RULES — judge "around" and "woven":
    - If "prefix-[en]" is ungrammatical or unnatural in context, return "reject".
 3. CONTENT VOCABULARY ONLY: Only approve real vocabulary content words (nouns, verbs, adjectives, meaningful adverbs). NEVER return "fix" with English function words/prepositions/articles/auxiliaries ("of", "in", "to", "for", "with", "by", "at", "on", "as", "the", "is", "are", "this", "that", "these", "it", "so"). Return "reject" instead.
 4. PROPER NAMES: Reject all person names, surnames, places, parties, organizations, brands (e.g. "מאיר כהן" -> reject "מאיר"; "מגור" -> reject).
+5. FULL-SENTENCE IMMERSION (when candidate has "kind": "sentence"): Translate the entire "hebrew" sentence accurately and naturally into clear, idiomatic English calibrated to CEFR level "level" (preserving all proper names, numbers, and punctuation). Return {"i": <i>, "verdict": "fix", "en": "<full English sentence>"}.
 
 Verdicts (JSON {"results":[{"i":0,"verdict":"keep"|"fix"|"reject","en"?:string}]}):
-- "keep": "english" is accurate in context AND "woven" works cleanly.
-- "fix": standalone content word, put the accurate English content word (1-2 words, matching tense/plurality, lowercase unless proper noun like "Thursday") in "en".
-- "reject": anything else (when in doubt, prefer "reject" over an awkward weave!).`;
+- "keep": (word/phrase) "english" is accurate in context AND "woven" works cleanly.
+- "fix": (word/phrase) put accurate 1-3 word English content translation in "en"; OR (kind="sentence") put the full English sentence in "en".
+- "reject": anything else (when in doubt on a single word, prefer "reject" over an awkward weave!).`;
 
 const NANO_RESPONSE_SCHEMA = {
   type: "object",
@@ -306,17 +307,28 @@ function buildApiBatchPrompt(batch) {
   const payload = {
     contexts: batch.contexts,
     name_hints: batch.nameHints || [],
-    candidates: batch.items.map((it) => ({
-      i: it.i,
-      c: it.c || 0,
-      hebrew: it.he,
-      prefix: it.prefix || "",
-      stem: it.stem || it.he,
-      english: it.en,
-      around: it.around || "",
-      woven: it.woven || "",
-      possible_name: Boolean(it.possibleName)
-    }))
+    candidates: batch.items.map((it) =>
+      it.kind === "sentence"
+        ? {
+            i: it.i,
+            c: it.c || 0,
+            kind: "sentence",
+            level: it.level || "B2",
+            hebrew: it.he
+          }
+        : {
+            i: it.i,
+            c: it.c || 0,
+            kind: "word",
+            hebrew: it.he,
+            prefix: it.prefix || "",
+            stem: it.stem || it.he,
+            english: it.en,
+            around: it.around || "",
+            woven: it.woven || "",
+            possible_name: Boolean(it.possibleName)
+          }
+    )
   };
   return `Return JSON {"results":[{"i":number,"verdict":"keep"|"fix"|"reject","en"?:string}]} for all candidates:\n${JSON.stringify(payload)}`;
 }
@@ -370,6 +382,15 @@ function normalizeResults(request, parsed, fallbackKeepRegular = false) {
     const prefix = item.prefix || "";
     let verdict = r.verdict;
     let en = typeof r.en === "string" ? r.en.trim() : "";
+
+    if (item.kind === "sentence") {
+      if (verdict !== "reject" && en.length >= 3 && en.length <= 900 && /[A-Za-z]/.test(en) && !/[<>]/.test(en)) {
+        byIdx.set(r.i, { i: r.i, verdict: "fix", en });
+      } else {
+        byIdx.set(r.i, { i: r.i, verdict: "reject" });
+      }
+      continue;
+    }
 
     if (verdict === "fix") {
       // Strip duplicate leading "the " when Hebrew "ה-" prefix is already rendered before the slot
@@ -554,8 +575,9 @@ async function reviewBatch(rawRequest) {
 
   for (const it of batch.items) {
     const ctxText = batch.contexts[it.c || 0] || "";
-    const posKey = it.around || ctxText;
-    const key = `${provider}|${posKey}|${it.prefix || ""}|${it.he}|${it.en}`;
+    const kind = it.kind || "word";
+    const posKey = kind === "sentence" ? it.he : it.around || ctxText;
+    const key = `${provider}|${kind}|${it.level || ""}|${posKey}|${it.prefix || ""}|${it.he}|${it.en}`;
     const hit = cacheGet(key);
     if (hit) {
       finalByIdx.set(it.i, { i: it.i, verdict: hit.verdict, en: hit.en });

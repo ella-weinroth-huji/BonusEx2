@@ -1,11 +1,18 @@
 /**
- * LangWeave Linguistic Scoring & Replacement Engine (v2 — Fast, Anti-Repetition & True CEFR Bands)
+ * LangWeave Linguistic Scoring, 4-Stage Diglot Morphing (4%–100%) & Adaptive Progression Engine (v3)
  *
- *   Score = w_ctx * ContextClarity + (1 - w_ctx) * CEFRFit + CacheBoost - PageRepetitionPenalty
+ * Research foundations implemented here:
+ *   1. Burling (1968) / Christensen et al. (2007) 4-Stage Diglot Weave:
+ *      - Stage 1 (4%–18%): High-salience lexical insertion inside intact L1 syntax.
+ *      - Stage 2 (19%–45%): Dense lexical + multi-word phrase chunks across cumulative CEFR bands.
+ *      - Stage 3 (46%–85%): Alternating full-sentence L2 immersion + woven L1/L2 scaffolding.
+ *      - Stage 4 (86%–100%): Full L2 sentence immersion calibrated to target CEFR level.
+ *   2. Hu & Nation (2000) 95–98% Lexical Coverage & Lookup Friction monitoring.
+ *   3. Pellicer-Sánchez (2016) / Webb (2007) Incidental Acquisition (~8 unclicked exposures).
+ *   4. Vygotsky ZPD & Bjork's Desirable Difficulties for self-paced automatic progression.
  */
 (function (root) {
   const { CEFR_LEVELS, BLOCKED_SURFACE_FORMS, LEXICON } = root.LangWeaveDictionary;
-
   const NAMES = root.LangWeaveNames || {
     FIRST_NAMES: new Set(),
     SURNAMES: new Set(),
@@ -15,21 +22,33 @@
 
   const DEFAULT_SETTINGS = {
     enabled: true,
-    aiReview: true,         // v2: review chosen words in context with Gemini Nano (on-device)
-    targetLevel: "B2",      // A1..C2
-    density: 0.16,          // Target fraction of words (0.04..0.35)
-    contextWeight: 0.55,    // Balance between context clues and strict CEFR level match
+    aiReview: true,
+    targetLevel: "B2",        // A1..C2
+    density: 0.16,            // 0.04..1.00 (4%..100%)
+    contextWeight: 0.55,      // 0.20..0.90 balance: strict CEFR band <-> morphological/phrase certainty
     skipMastered: false,
-    pausedDomains: []
+    pausedDomains: [],
+    autoMode: false,          // v3: automatic research-backed progression
+    autoStartLevel: "B1",
+    autoStartDensity: 0.12
   };
 
-  const MAX_PER_PAGE_NORMAL = 2; // Prevent repeating "money"/"government" endlessly on one page!
-  const MAX_PER_PAGE_CACHED = 5; // Cached practice words appear more often, still bounded
+  const DEFAULT_AUTO_STATE = {
+    windowExposures: 0,
+    windowClicks: 0,
+    totalAutoSteps: 0,
+    passivelyMastered: 0,
+    wordExposures: {},        // wordId -> unclicked exposure count (8+ => passively recognized)
+    lastStepAt: 0,
+    lastReason: "מוכן להתחלה — המערכת תנטר חשיפות ולחיצות תרגום ותעלה בהדרגה."
+  };
 
-  // Inseparable Hebrew prefixes (checked longest-first ONLY if exact match fails & not blocked)
+  const PASSIVE_MASTERY_EXPOSURES = 8; // Pellicer-Sánchez (2016) eye-tracking threshold
+  const MAX_PER_PAGE_NORMAL = 2;       // Base anti-repetition cap (scales up smoothly at high density)
+  const MAX_PER_PAGE_CACHED = 5;
+
   const HEBREW_PREFIXES = ["וכש", "שה", "וה", "מה", "לה", "בה", "כש", "ה", "ו", "ב", "ל", "מ", "ש", "כ"];
 
-  // Fast O(1) lookup structures
   const singleWordMap = new Map();
   const multiWordByFirstBase = new Map();
 
@@ -67,23 +86,17 @@
       .replace(/^["״׳'-]+|["״׳'-]+$/g, "");
   }
 
-  /**
-   * Match a single Hebrew token against the lexicon with homograph protection.
-   */
   function matchSingleHebrewToken(clean) {
     if (clean.length < 2) return null;
 
-    // 1. Exact match always wins (unless explicitly blocked)
     if (singleWordMap.has(clean)) {
       return { entry: singleWordMap.get(clean), prefix: "", stem: clean };
     }
 
-    // 2. Homograph protection (e.g., "מספר", "לספר", "החדשות", "חברות")
     if (BLOCKED_SURFACE_FORMS && BLOCKED_SURFACE_FORMS.has(clean)) {
       return null;
     }
 
-    // 3. Prefix stripping (e.g., "הממשלה" -> "ה" + "ממשלה", "בבוקר" -> "ב" + "בוקר")
     for (let i = 0; i < HEBREW_PREFIXES.length; i++) {
       const prefix = HEBREW_PREFIXES[i];
       if (clean.length - prefix.length >= 2 && clean.startsWith(prefix)) {
@@ -96,9 +109,6 @@
     return null;
   }
 
-  /**
-   * Possible stems for multi-word first-token lookup (exact or stripped prefix).
-   */
   function possibleFirstStems(clean) {
     const out = [{ prefix: "", stem: clean }];
     for (let i = 0; i < HEBREW_PREFIXES.length; i++) {
@@ -110,7 +120,6 @@
     return out;
   }
 
-  // Prefixes a personal name can carry ("למאיר", "ומאיר", "שמאיר"...). No "ה" — names don't take it.
   const NAME_PREFIXES = ["וש", "ול", "וב", "ומ", "וכ", "ו", "ל", "ב", "מ", "ש", "כ"];
 
   function nameVariants(word) {
@@ -126,25 +135,26 @@
     return nameVariants(word).some((v) => set.has(v));
   }
 
-  /**
-   * v2: Detect words that are probably part of a person's name ("מאיר כהן", "השר כהן", "יוסי מאיר").
-   * Returns the suspected word indices (with a reason) and the full name spans found in the text,
-   * so the LLM can be told about ALL names in the paragraph, not only the translated words.
-   */
   function detectNameSuspects(words) {
     const n = words.length;
     const isFirst = (i) => i >= 0 && i < n && inNameSet(NAMES.FIRST_NAMES, words[i]);
     const isSur = (i) => i >= 0 && i < n && inNameSet(NAMES.SURNAMES, words[i]);
     const isTitle = (i) =>
-      i >= 0 && i < n && (NAMES.PERSON_TITLES.has(words[i]) ||
+      i >= 0 &&
+      i < n &&
+      (NAMES.PERSON_TITLES.has(words[i]) ||
         (words[i].startsWith("ו") && NAMES.PERSON_TITLES.has(words[i].slice(1))));
     const isFunc = (i) => i >= 0 && i < n && NAMES.FUNCTION_WORDS.has(words[i]);
     const isUnknownWord = (i) =>
-      i >= 0 && i < n && words[i].length >= 2 && !isFunc(i) && !isTitle(i) &&
+      i >= 0 &&
+      i < n &&
+      words[i].length >= 2 &&
+      !isFunc(i) &&
+      !isTitle(i) &&
       !matchSingleHebrewToken(words[i]);
 
-    const suspects = new Map();   // wordIdx -> reason
-    const nameWords = new Set();  // every word that belongs to a detected name span
+    const suspects = new Map();
+    const nameWords = new Set();
 
     for (let i = 0; i < n; i++) {
       const first = isFirst(i);
@@ -171,7 +181,6 @@
       }
     }
 
-    // Collect contiguous name spans (e.g. "מאיר כהן", "יוסי בן דוד") as hints for the LLM
     const spans = [];
     const sorted = Array.from(nameWords).sort((a, b) => a - b);
     let run = [];
@@ -188,8 +197,7 @@
   }
 
   /**
-   * Guard common Hebrew bound multi-word collocations where replacing 1 word alone
-   * breaks the expression (e.g. "קודם לכן" -> NOT "קודם therefore", "בגובה של" -> NOT "ב-height של").
+   * Guard remaining bound bigrams when a phrase wasn't matched as a multi-word unit.
    */
   function isPartOfFixedCollocation(words, idx, singleMatch) {
     const w = words[idx] || "";
@@ -216,18 +224,20 @@
   }
 
   /**
-   * Estimate how easy it is to infer `entry` from surrounding Hebrew context.
+   * Estimate contextual & morphological unambiguity of `entry` in the sentence.
+   * Differentiates multi-word phrases, curated semantic anchors, and stem length so
+   * the `contextWeight` slider genuinely shifts word selection!
    */
-  function computeContextClarity(entry, sentenceHebrewWords, candidateWordIdx) {
+  function computeContextClarity(entry, sentenceHebrewWords, candidateWordIdx, isMultiWord = false, stemLen = 4) {
     const totalWords = sentenceHebrewWords.length;
 
-    let lengthScore = 0.45;
-    if (totalWords >= 6 && totalWords <= 30) {
-      lengthScore = 0.85;
-    } else if (totalWords >= 3 && totalWords < 6) {
-      lengthScore = 0.65;
-    } else if (totalWords > 30) {
-      lengthScore = 0.78;
+    let lengthScore = 0.36;
+    if (totalWords >= 8 && totalWords <= 32) {
+      lengthScore = 0.68;
+    } else if (totalWords >= 4 && totalWords < 8) {
+      lengthScore = 0.52;
+    } else if (totalWords > 32) {
+      lengthScore = 0.62;
     }
 
     const matchedAnchors = [];
@@ -246,72 +256,115 @@
     }
 
     let anchorBoost = 0;
-    if (matchedAnchors.length === 1) anchorBoost = 0.25;
-    else if (matchedAnchors.length >= 2) anchorBoost = 0.38;
+    if (matchedAnchors.length === 1) anchorBoost = 0.24;
+    else if (matchedAnchors.length >= 2) anchorBoost = 0.36;
 
+    // Multi-word chunks and longer unvocalized Hebrew stems have far fewer homograph collisions
+    let morphBonus = 0;
+    if (isMultiWord) morphBonus = 0.24;
+    else if (stemLen >= 6) morphBonus = 0.14;
+    else if (stemLen >= 5) morphBonus = 0.09;
+    else if (stemLen === 4) morphBonus = 0.03;
+    else if (stemLen <= 2) morphBonus = -0.14;
+    else morphBonus = -0.05; // 3-letter unvocalized Hebrew roots carry more ambiguity
+
+    const curatedBonus = entry.pos ? 0.08 : 0;
     const positionBonus =
-      candidateWordIdx > 0 && candidateWordIdx < totalWords - 1 ? 0.07 : 0.0;
+      candidateWordIdx > 0 && candidateWordIdx < totalWords - 1 ? 0.06 : 0.0;
 
-    const score = Math.min(1.0, lengthScore * 0.65 + anchorBoost + positionBonus);
+    const score = Math.max(
+      0.12,
+      Math.min(1.0, lengthScore * 0.62 + anchorBoost + morphBonus + curatedBonus + positionBonus)
+    );
     const reason =
       matchedAnchors.length > 0
         ? `הקשר חזק (רמזים במשפט: ${matchedAnchors.join(", ")})`
-        : totalWords >= 6
-          ? "הקשר תחבירי ברור ממשפט מלא"
-          : "הקשר קומפקטי";
+        : isMultiWord
+          ? "ביטוי שלם וברור בהקשר"
+          : totalWords >= 6
+            ? "הקשר תחבירי ברור ממשפט מלא"
+            : "הקשר קומפקטי";
 
     return { score, matchedAnchors, reason };
   }
 
   /**
-   * True CEFR Band Fit:
-   * Selecting C2 now focuses on C2 & C1 (with occasional B2), completely filtering out
-   * basic A1/A2/B1 words like "money" or "government" unless pinned in user's Cache!
+   * CEFR Band Fit with cumulative unlocking at higher densities:
+   * - At <= 22% density: focuses tightly on [target-2 .. target+1] (no A1 spam at C1/C2).
+   * - Above 22% density: cumulatively unlocks easier already-known bands so high-density
+   *   Diglot text weaves everyday vocabulary alongside target-level vocabulary!
    */
-  function computeCefrFit(entryLevel, targetLevel, contextScore, isCachedForPractice) {
+  function computeCefrFit(entryLevel, targetLevel, contextScore, isCachedForPractice, density = 0.16) {
     if (isCachedForPractice) return 0.98;
 
     const wIdx = levelIndex(entryLevel);
     const tIdx = levelIndex(targetLevel);
     const diff = wIdx - tIdx;
 
-    if (diff > 1) return -1;                        // Too advanced (> i+1)
-    if (diff === 1) {
-      return contextScore >= 0.50 ? 0.74 : -1;      // Krashen (i+1) stretch when context is clear
+    if (diff > 1) {
+      // At extreme density (>= 75%), allow occasional i+2 if context is very strong
+      return density >= 0.75 && diff === 2 && contextScore >= 0.65 ? 0.48 : -1;
     }
-    if (diff === 0) return 1.00;                    // Exact chosen CEFR level!
-    if (diff === -1) return 0.82;                   // Adjacent lower level
-    if (diff === -2) return 0.44;                   // Fallback 2 levels below
-    return -1;                                      // 3+ levels below: skip! (No A1 spam in C2!)
+    if (diff === 1) {
+      return contextScore >= 0.48 ? 0.76 : -1;      // Krashen (i+1) stretch
+    }
+    if (diff === 0) return 1.00;                    // Exact chosen CEFR level
+    if (diff === -1) return 0.84;                   // Adjacent lower level
+    if (diff === -2) return 0.52;                   // 2 levels below
+
+    // 3+ levels below: blocked at low density, cumulatively unlocked above 22% density!
+    if (density > 0.22) {
+      const unlock = Math.min(1, (density - 0.22) / 0.45);
+      return 0.28 + 0.46 * unlock;
+    }
+    return -1;
   }
 
-  /**
-   * Dynamic word gap so high density settings (25%-35%) genuinely replace more words,
-   * while still keeping at least 1 untouched Hebrew word between replacements.
-   */
   function computeEffectiveGap(density) {
-    if (density >= 0.22) return 1;
-    if (density >= 0.14) return 2;
-    if (density >= 0.09) return 3;
+    if (density >= 0.34) return 0; // Allow adjacent content words & phrases at >= 34%
+    if (density >= 0.21) return 1;
+    if (density >= 0.13) return 2;
+    if (density >= 0.08) return 3;
     return 4;
   }
 
-  /**
-   * Plan non-adjacent replacements for a single text node, updating `pageCounts`
-   * (Map<wordId, count>) so the same word isn't repeated 10 times down an article.
-   */
-  function planTextReplacements(text, settingsInput, wordCacheInput, pageCountsInput) {
-    const settings = { ...DEFAULT_SETTINGS, ...(settingsInput || {}) };
-    const wordCache = wordCacheInput || {};
-    const pageCounts = pageCountsInput || new Map();
-
-    if (!settings.enabled || !text || text.length < 6 || !/[\u0590-\u05FF]/.test(text)) {
-      return { segments: [{ type: "text", value: text }], replacedCount: 0 };
+  function getDiglotStage(density) {
+    const pct = Math.round((Number(density) || 0.16) * 100);
+    if (pct <= 18) {
+      return {
+        stage: 1,
+        label: "שלב 1 • מילות מפתח בודדות (כיסוי 95%+)",
+        shortLabel: "שלב 1: מילים"
+      };
     }
+    if (pct <= 45) {
+      return {
+        stage: 2,
+        label: "שלב 2 • שזירת מילים וצירופים (Diglot Chunks)",
+        shortLabel: "שלב 2: צירופים"
+      };
+    }
+    if (pct <= 85) {
+      return {
+        stage: 3,
+        label: "שלב 3 • משפטים שלמים באנגלית + שזירה",
+        shortLabel: "שלב 3: משפטים"
+      };
+    }
+    return {
+      stage: 4,
+      label: "שלב 4 • קריאה מלאה באנגלית (Full Immersion)",
+      shortLabel: "שלב 4: אנגלית מלאה"
+    };
+  }
 
+  /**
+   * Internal word+phrase weaver for a single span of text at `wordDensity` (0.04..1.00).
+   */
+  function planWordWeaveSpan(text, settings, wordCache, pageCounts, pageBudget, wordDensity) {
     const rawTokens = text.match(/[\u0590-\u05FF"״׳'-]+|[^\u0590-\u05FF]+/g);
     if (!rawTokens) {
-      return { segments: [{ type: "text", value: text }], replacedCount: 0 };
+      return { segments: [{ type: "text", value: text }], replacedCount: 0, nameHints: [] };
     }
 
     const wordPositions = [];
@@ -325,10 +378,9 @@
 
     const totalHebWords = wordPositions.length;
     if (totalHebWords < 2) {
-      return { segments: [{ type: "text", value: text }], replacedCount: 0 };
+      return { segments: [{ type: "text", value: text }], replacedCount: 0, nameHints: [] };
     }
 
-    // Fast O(W) candidate scan using Map indexes
     const candidates = [];
     let wIdx = 0;
     while (wIdx < totalHebWords) {
@@ -363,6 +415,9 @@
             matchedMulti = {
               entry: mw.entry,
               prefix,
+              stemLen: mw.parts.join("").length,
+              isMultiWord: true,
+              wordSpan: k,
               startWordIdx: wIdx,
               endWordIdx: wIdx + k - 1,
               startRawIdx: wordPositions[wIdx],
@@ -384,6 +439,9 @@
         candidates.push({
           entry: single.entry,
           prefix: single.prefix,
+          stemLen: single.stem.length,
+          isMultiWord: false,
+          wordSpan: 1,
           startWordIdx: wIdx,
           endWordIdx: wIdx,
           startRawIdx: wordPositions[wIdx],
@@ -393,12 +451,14 @@
       wIdx++;
     }
 
+    const nameInfo = detectNameSuspects(normalizedHebrewWords);
     if (candidates.length === 0) {
-      return { segments: [{ type: "text", value: text }], replacedCount: 0 };
+      if (pageBudget) {
+        pageBudget.wordCarry = Math.min(2.4, (pageBudget.wordCarry || 0) + totalHebWords * wordDensity);
+      }
+      return { segments: [{ type: "text", value: text }], replacedCount: 0, nameHints: nameInfo.spans };
     }
 
-    // v2: mark (do NOT drop) candidates that look like parts of a person's name
-    const nameInfo = detectNameSuspects(normalizedHebrewWords);
     for (const cand of candidates) {
       for (let k = cand.startWordIdx; k <= cand.endWordIdx; k++) {
         if (nameInfo.suspects.has(k)) {
@@ -409,13 +469,16 @@
       }
     }
 
-    // Score candidates with CEFR Band Fit + Context Clarity + Cache Boost - Page Repetition Penalty
     const wCtx = Math.max(0, Math.min(1, Number(settings.contextWeight)));
+    const dynamicPageCap = Math.max(
+      MAX_PER_PAGE_NORMAL,
+      Math.round(MAX_PER_PAGE_NORMAL + wordDensity * 14)
+    );
+    const minThresholdBase = wordDensity >= 0.35 ? 0.30 : 0.40;
     const scoredCandidates = [];
 
     for (let c = 0; c < candidates.length; c++) {
       const cand = candidates[c];
-      // Without an LLM to verify, suspected names are skipped so another word can take the slot
       if (cand.nameSuspect && settings.blockNameSuspects) continue;
       const id = cand.entry.id;
       const cacheRecord = wordCache[id] || null;
@@ -426,38 +489,45 @@
         cacheRecord && !cacheRecord.mastered && (cacheRecord.pinned || cacheRecord.clicks > 0)
       );
 
-      // Page-level anti-repetition cap!
       const seenOnPage = pageCounts.get(id) || 0;
-      const maxAllowedOnPage = isCachedForPractice ? MAX_PER_PAGE_CACHED : MAX_PER_PAGE_NORMAL;
+      const maxAllowedOnPage = isCachedForPractice
+        ? Math.max(MAX_PER_PAGE_CACHED, dynamicPageCap + 2)
+        : dynamicPageCap;
       if (seenOnPage >= maxAllowedOnPage) continue;
 
-      const ctx = computeContextClarity(cand.entry, normalizedHebrewWords, cand.startWordIdx);
+      const ctx = computeContextClarity(
+        cand.entry,
+        normalizedHebrewWords,
+        cand.startWordIdx,
+        cand.isMultiWord,
+        cand.stemLen
+      );
       const cefrFit = computeCefrFit(
         cand.entry.level,
         settings.targetLevel,
         ctx.score,
-        isCachedForPractice
+        isCachedForPractice,
+        wordDensity
       );
       if (cefrFit < 0) continue;
 
       let totalScore = wCtx * ctx.score + (1 - wCtx) * cefrFit;
 
-      // Personal Cache practice boost
       if (isCachedForPractice) {
         const clicks = cacheRecord.clicks || 1;
         totalScore += Math.min(0.65, 0.32 + clicks * 0.08 + (cacheRecord.pinned ? 0.15 : 0));
-      } else if (isMastered) {
-        totalScore -= 0.25;
+      } else if (isMastered && wordDensity < 0.30) {
+        totalScore -= 0.22;
       }
 
-      // Page repetition penalty so unvisited vocabulary wins over already-shown words!
       if (seenOnPage > 0 && !isCachedForPractice) {
-        totalScore -= 0.28 * seenOnPage;
+        const repPenalty = wordDensity >= 0.35 ? 0.10 : 0.26;
+        totalScore -= repPenalty * seenOnPage;
       } else if (seenOnPage > 0 && isCachedForPractice) {
-        totalScore -= 0.10 * seenOnPage;
+        totalScore -= 0.08 * seenOnPage;
       }
 
-      const minThreshold = isCachedForPractice ? 0.28 : 0.42;
+      const minThreshold = isCachedForPractice ? 0.25 : minThresholdBase;
       if (totalScore >= minThreshold) {
         scoredCandidates.push({
           ...cand,
@@ -469,37 +539,62 @@
       }
     }
 
-    if (scoredCandidates.length === 0) {
-      return { segments: [{ type: "text", value: text }], replacedCount: 0 };
+    // Compute exact replacement budget (fractional carry across DOM nodes when `pageBudget` is provided)
+    let maxReplacements;
+    if (pageBudget) {
+      const exact = totalHebWords * wordDensity + (pageBudget.wordCarry || 0);
+      maxReplacements = Math.floor(exact);
+      pageBudget.wordCarry = exact - maxReplacements;
+    } else {
+      // Standalone single-string call (e.g. unit tests): accurate rounding with floor of 1 if >= 0.35 word expected
+      const expected = totalHebWords * wordDensity;
+      maxReplacements = expected >= 0.35 ? Math.max(1, Math.round(expected)) : 0;
+    }
+
+    if (scoredCandidates.length === 0 || maxReplacements <= 0) {
+      return { segments: [{ type: "text", value: text }], replacedCount: 0, nameHints: nameInfo.spans };
     }
 
     scoredCandidates.sort((a, b) => b.totalScore - a.totalScore);
 
-    const maxReplacements = Math.max(1, Math.ceil(totalHebWords * settings.density));
-    const minGap = computeEffectiveGap(settings.density);
-
+    const minGap = computeEffectiveGap(wordDensity);
     const chosen = [];
     const usedIdsInBlock = new Set();
+    let coveredWords = 0;
 
     for (let i = 0; i < scoredCandidates.length; i++) {
-      if (chosen.length >= maxReplacements) break;
+      if (coveredWords >= maxReplacements) break;
       const cand = scoredCandidates[i];
-      if (usedIdsInBlock.has(cand.entry.id)) continue;
+      if (wordDensity < 0.45 && usedIdsInBlock.has(cand.entry.id)) continue;
 
-      const tooClose = chosen.some(
-        (sel) =>
-          cand.startWordIdx <= sel.endWordIdx + minGap &&
-          cand.endWordIdx + minGap >= sel.startWordIdx
-      );
+      const tooClose =
+        minGap > 0 &&
+        chosen.some(
+          (sel) =>
+            cand.startWordIdx <= sel.endWordIdx + minGap &&
+            cand.endWordIdx + minGap >= sel.startWordIdx
+        );
       if (tooClose) continue;
 
+      // Never allow overlapping word spans even when minGap === 0
+      const overlaps = chosen.some(
+        (sel) => cand.startWordIdx <= sel.endWordIdx && cand.endWordIdx >= sel.startWordIdx
+      );
+      if (overlaps) continue;
+
       chosen.push(cand);
+      coveredWords += cand.wordSpan || 1;
       usedIdsInBlock.add(cand.entry.id);
       pageCounts.set(cand.entry.id, (pageCounts.get(cand.entry.id) || 0) + 1);
     }
 
+    if (pageBudget && coveredWords < maxReplacements) {
+      // Carry unused budget softly to the next paragraph (bounded so it never spikes)
+      pageBudget.wordCarry = Math.min(2.4, (pageBudget.wordCarry || 0) + (maxReplacements - coveredWords) * 0.5);
+    }
+
     if (chosen.length === 0) {
-      return { segments: [{ type: "text", value: text }], replacedCount: 0 };
+      return { segments: [{ type: "text", value: text }], replacedCount: 0, nameHints: nameInfo.spans };
     }
 
     chosen.sort((a, b) => a.startRawIdx - b.startRawIdx);
@@ -537,7 +632,7 @@
         baseHebrew: sel.entry.he[0],
         prefix: sel.prefix,
         level: sel.entry.level,
-        pos: sel.entry.pos,
+        pos: sel.entry.pos || (sel.isMultiWord ? "צירוף" : "מילה"),
         example: sel.entry.example,
         contextScore: Math.round(sel.contextScore * 100),
         totalScore: Math.round(sel.totalScore * 100),
@@ -561,22 +656,116 @@
     return { segments, replacedCount: chosen.length, nameHints: nameInfo.spans };
   }
 
+  /**
+   * Plan Diglot replacements across the full 4%..100% range:
+   *   - 4%..45%: fractional word & multi-word phrase weaving.
+   *   - 46%..100% (with `allowSentenceImmersion`): hybrid alternating full-sentence English
+   *     immersion + 45% word/phrase weaving, reaching 100% English sentences at 100%!
+   */
+  function planTextReplacements(text, settingsInput, wordCacheInput, pageCountsInput, pageBudgetInput) {
+    const settings = { ...DEFAULT_SETTINGS, ...(settingsInput || {}) };
+    const wordCache = wordCacheInput || {};
+    const pageCounts = pageCountsInput || new Map();
+    const density = Math.max(0.04, Math.min(1.0, Number(settings.density) || 0.16));
+
+    if (!settings.enabled || !text || text.length < 6 || !/[\u0590-\u05FF]/.test(text)) {
+      return { segments: [{ type: "text", value: text }], replacedCount: 0, nameHints: [] };
+    }
+
+    const canImmerseSentences = Boolean(settings.allowSentenceImmersion) && density > 0.45;
+    if (!canImmerseSentences) {
+      // Slightly over-provision when cloud AI review is active (~18% rejection compensation)
+      const compensated = settings.compensateAiRejections
+        ? Math.min(1.0, density * 1.18)
+        : density;
+      return planWordWeaveSpan(text, settings, wordCache, pageCounts, pageBudgetInput, compensated);
+    }
+
+    // Stage 3 & Stage 4 (46%..100%): sentence-level L2 immersion + woven L1/L2 scaffolding!
+    const sentenceShare = density >= 0.98 ? 1.0 : Math.min(1.0, (density - 0.45) / 0.55);
+    const minSentWords = density >= 0.86 ? 3 : 5;
+
+    // Split text into sentence-like spans while keeping exact whitespace & punctuation
+    const rawSentences = text.match(/[^.!?\n]+[.!?\n]*\s*/g) || [text];
+    const allSegments = [];
+    const hintSet = new Set();
+    let totalReplaced = 0;
+
+    for (const part of rawSentences) {
+      const hebMatches = part.match(/[\u0590-\u05FF"״׳'-]{2,}/g) || [];
+      if (hebMatches.length < minSentWords) {
+        const sub = planWordWeaveSpan(part, settings, wordCache, pageCounts, pageBudgetInput, 0.45);
+        allSegments.push(...sub.segments);
+        totalReplaced += sub.replacedCount;
+        for (const h of sub.nameHints || []) hintSet.add(h);
+        continue;
+      }
+
+      let immerseThis = false;
+      if (sentenceShare >= 0.99) {
+        immerseThis = true;
+      } else if (pageBudgetInput) {
+        const acc = (pageBudgetInput.sentenceCarry || 0) + sentenceShare;
+        if (acc >= 1.0) {
+          immerseThis = true;
+          pageBudgetInput.sentenceCarry = acc - 1.0;
+        } else {
+          pageBudgetInput.sentenceCarry = acc;
+        }
+      } else {
+        immerseThis = sentenceShare >= 0.5;
+      }
+
+      if (immerseThis) {
+        const leadWs = (part.match(/^\s*/) || [""])[0];
+        const trailWs = (part.match(/\s*$/) || [""])[0];
+        const core = part.slice(leadWs.length, part.length - trailWs.length);
+        if (leadWs) allSegments.push({ type: "text", value: leadWs });
+        allSegments.push({
+          type: "sentence",
+          id: `sentence_${settings.targetLevel}`,
+          english: "",
+          originalHebrew: core,
+          level: settings.targetLevel,
+          pos: "משפט מלא",
+          contextScore: 95,
+          contextReason: `טבילה תחבירית מלאה (Diglot Stage ${density >= 0.86 ? 4 : 3})`
+        });
+        if (trailWs) allSegments.push({ type: "text", value: trailWs });
+        totalReplaced += Math.max(1, Math.round(hebMatches.length * 0.5));
+      } else {
+        const sub = planWordWeaveSpan(part, settings, wordCache, pageCounts, pageBudgetInput, 0.45);
+        allSegments.push(...sub.segments);
+        totalReplaced += sub.replacedCount;
+        for (const h of sub.nameHints || []) hintSet.add(h);
+      }
+    }
+
+    return {
+      segments: allSegments,
+      replacedCount: totalReplaced,
+      nameHints: Array.from(hintSet)
+    };
+  }
+
   function applyPaceCalibration(currentSettings, direction) {
     const next = { ...DEFAULT_SETTINGS, ...(currentSettings || {}) };
     const idx = levelIndex(next.targetLevel);
 
     if (direction === "faster") {
-      if (next.density < 0.22) {
-        next.density = Math.min(0.32, +(next.density + 0.05).toFixed(2));
-      } else if (idx < CEFR_LEVELS.length - 1) {
+      const step = next.density >= 0.40 ? 0.08 : 0.05;
+      if (next.density < 0.24 && idx < CEFR_LEVELS.length - 1) {
+        next.density = +(next.density + step).toFixed(2);
+      } else if (next.density >= 0.24 && next.density < 0.30 && idx < CEFR_LEVELS.length - 1) {
         next.targetLevel = CEFR_LEVELS[idx + 1];
-        next.density = 0.16;
+        next.density = 0.20;
       } else {
-        next.density = Math.min(0.35, +(next.density + 0.04).toFixed(2));
+        next.density = Math.min(1.0, +(next.density + step).toFixed(2));
       }
     } else if (direction === "slower") {
-      if (next.density > 0.08) {
-        next.density = Math.max(0.05, +(next.density - 0.05).toFixed(2));
+      const step = next.density > 0.40 ? 0.08 : 0.05;
+      if (next.density > 0.09) {
+        next.density = Math.max(0.04, +(next.density - step).toFixed(2));
       } else if (idx > 0) {
         next.targetLevel = CEFR_LEVELS[idx - 1];
         next.density = 0.14;
@@ -587,15 +776,99 @@
     return next;
   }
 
+  /**
+   * Research-backed Automatic Progression (evaluated cleanly between articles/page loads):
+   *   - Hu & Nation (2000): <= 4% lookup friction means >= 96% effortless comprehension -> advance!
+   *   - Vygotsky ZPD / Bjork: 4%..13% lookup friction -> optimal learning zone (gentle micro-step or hold).
+   *   - Cognitive Overload (> 16% friction with >= 4 lookups) -> step density down by 4% to protect flow.
+   */
+  function evaluateAutoProgression(settingsInput, autoStateInput) {
+    const settings = { ...DEFAULT_SETTINGS, ...(settingsInput || {}) };
+    const autoState = {
+      ...DEFAULT_AUTO_STATE,
+      ...(autoStateInput || {}),
+      wordExposures: { ...((autoStateInput && autoStateInput.wordExposures) || {}) }
+    };
+
+    if (!settings.autoMode || autoState.windowExposures < 28) {
+      return { changed: false, settings, autoState };
+    }
+
+    const exposures = autoState.windowExposures;
+    const clicks = autoState.windowClicks || 0;
+    const friction = clicks / Math.max(1, exposures);
+    const frictionPct = Math.round(friction * 100);
+    const idx = levelIndex(settings.targetLevel);
+    let changed = false;
+
+    if (friction <= 0.04) {
+      // >= 96% comprehension (Nation's threshold exceeded!) -> advance density and/or CEFR band
+      const step = settings.density < 0.30 ? 0.03 : settings.density < 0.65 ? 0.05 : 0.06;
+      const nextDensity = Math.min(1.0, +(settings.density + step).toFixed(2));
+
+      // Promote CEFR level at comfortable density milestones (24%, 42%, 62%) before pushing to 100%
+      const crossedMilestone =
+        idx < CEFR_LEVELS.length - 1 &&
+        ((settings.density < 0.24 && nextDensity >= 0.24) ||
+          (settings.density < 0.42 && nextDensity >= 0.42) ||
+          (settings.density < 0.62 && nextDensity >= 0.62));
+
+      if (crossedMilestone) {
+        settings.targetLevel = CEFR_LEVELS[idx + 1];
+        settings.density = Math.max(0.14, +(nextDensity - 0.04).toFixed(2));
+        changed = true;
+        autoState.totalAutoSteps = (autoState.totalAutoSteps || 0) + 1;
+        autoState.lastStepAt = Date.now();
+        autoState.lastReason = `קריאה שוטפת (${100 - frictionPct}% ללא לחיצה) — עלית לרמה ${settings.targetLevel} (${Math.round(settings.density * 100)}%)!`;
+      } else if (nextDensity !== settings.density) {
+        settings.density = nextDensity;
+        changed = true;
+        autoState.totalAutoSteps = (autoState.totalAutoSteps || 0) + 1;
+        autoState.lastStepAt = Date.now();
+        autoState.lastReason = `כיסוי לקסיקלי גבוה (${100 - frictionPct}% הבנה חלקה) — הצפיפות עלתה ל-${Math.round(settings.density * 100)}%.`;
+      }
+    } else if (friction <= 0.09) {
+      // Sweet-spot ZPD with low-moderate lookups: gentle +2% micro-step
+      const nextDensity = Math.min(1.0, +(settings.density + 0.02).toFixed(2));
+      if (nextDensity !== settings.density) {
+        settings.density = nextDensity;
+        changed = true;
+        autoState.totalAutoSteps = (autoState.totalAutoSteps || 0) + 1;
+        autoState.lastStepAt = Date.now();
+        autoState.lastReason = `אזור למידה אופטימלי (ZPD, ${frictionPct}% לחיצות) — עלייה עדינה ל-${Math.round(settings.density * 100)}%.`;
+      }
+    } else if (friction <= 0.16 || clicks < 4) {
+      autoState.lastReason = `טווח אתגר מיטבי (${frictionPct}% לחיצות) — שומרים על ${settings.targetLevel} • ${Math.round(settings.density * 100)}% לביסוס.`;
+    } else {
+      // Cognitive overload (> 16% lookups) -> ease density down so reading stays effortless
+      const nextDensity = Math.max(0.04, +(settings.density - 0.04).toFixed(2));
+      if (nextDensity !== settings.density) {
+        settings.density = nextDensity;
+        changed = true;
+        autoState.lastStepAt = Date.now();
+        autoState.lastReason = `זוהה עומס קוגניטיבי (${frictionPct}% לחיצות) — הצפיפות מותנה ל-${Math.round(settings.density * 100)}%.`;
+      }
+    }
+
+    autoState.windowExposures = 0;
+    autoState.windowClicks = 0;
+    return { changed, settings, autoState };
+  }
+
   root.LangWeaveEngine = {
     DEFAULT_SETTINGS,
+    DEFAULT_AUTO_STATE,
+    PASSIVE_MASTERY_EXPOSURES,
     HEBREW_PREFIXES,
     normalizeHebrewToken,
     matchSingleHebrewToken,
     computeContextClarity,
     computeCefrFit,
+    computeEffectiveGap,
+    getDiglotStage,
     detectNameSuspects,
     planTextReplacements,
-    applyPaceCalibration
+    applyPaceCalibration,
+    evaluateAutoProgression
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);

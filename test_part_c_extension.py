@@ -111,6 +111,8 @@ def test_v2_gemini_nano_review_and_name_tagging_wiring():
     assert "detectNameSuspects" in engine_src
     assert "blockNameSuspects" in engine_src
     assert "nameHints" in engine_src
+    assert "evaluateAutoProgression" in engine_src
+    assert "getDiglotStage" in engine_src
 
     bg_src = (EXT_DIR / "background.js").read_text(encoding="utf-8")
     assert "LanguageModel" in bg_src

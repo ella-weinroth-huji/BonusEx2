@@ -12,7 +12,13 @@
   if (window.__langWeaveInitialized) return;
   window.__langWeaveInitialized = true;
 
-  const { DEFAULT_SETTINGS, planTextReplacements } = window.LangWeaveEngine;
+  const {
+    DEFAULT_SETTINGS,
+    DEFAULT_AUTO_STATE,
+    PASSIVE_MASTERY_EXPOSURES,
+    planTextReplacements,
+    evaluateAutoProgression
+  } = window.LangWeaveEngine;
 
   const FORBIDDEN_TAGS = new Set([
     "SCRIPT",
@@ -32,10 +38,29 @@
     "IFRAME",
     "BUTTON",
     "NAV",
+    "ASIDE",
+    "FOOTER",
     "HEAD",
     "META",
     "LINK"
   ]);
+
+  const PERIPHERAL_ROLES = new Set([
+    "complementary",
+    "navigation",
+    "banner",
+    "contentinfo",
+    "dialog",
+    "alertdialog",
+    "menu",
+    "menubar",
+    "toolbar"
+  ]);
+
+  // Token-bounded pattern matching ad slots, Taboola/Outbrain widgets, sidebars & promos
+  // (uses strict boundaries so "article-header", "lead", "read-more" are NEVER matched).
+  const AD_OR_CHROME_RE =
+    /(^|[\s_-])(taboola|outbrain|trc_rbox|trc-content|ob-widget|ob_what|google_ads|adsbygoogle|dfp|gpt-ad|ad-slot|ad-box|ad-unit|ad-banner|ad-container|ad-wrapper|ads-container|advert|advertisement|banner-ad|sponsored|promoted|commercial|marketing|newsletter|cookie-banner|cookie-consent|paywall|share-bar|social-share|related-articles|more-stories|recommended-stories|sidebar|right-rail|left-rail|sticky-ad|floating-ad)($|[\s_-]|[0-9])/i;
 
   function isExtensionAlive() {
     try {
@@ -91,7 +116,9 @@
   let currentSettings = { ...DEFAULT_SETTINGS };
   let wordCache = {};
   let stats = { exposuresToday: 0, clicksToday: 0 };
-  let pageWordCounts = new Map(); // Anti-repetition memory across the current page!
+  let autoState = { ...(DEFAULT_AUTO_STATE || {}) };
+  let pageWordCounts = new Map(); // Anti-repetition memory across the current page
+  let pageBudget = { wordCarry: 0, sentenceCarry: 0 }; // Fractional density accumulator across DOM nodes
 
   let processedTextNodes = new WeakSet();
   let nodeQueue = [];
@@ -101,6 +128,7 @@
   let statsFlushTimer = null;
   let pendingExposureDelta = 0;
   let pendingExposedCacheIds = new Set();
+  let pendingExposedWordIds = [];
 
   let activeTooltip = null;
   let isApplyingDomChanges = false;
@@ -284,16 +312,17 @@
         const slot = slots[r.i];
         if (!slot) continue;
         const chip = slot.querySelector("bdi.langweave-word");
-        if (r.verdict === "reject") {
+        const isSentence = slot.dataset.slotKind === "sentence";
+        if (r.verdict === "reject" || (isSentence && !r.en)) {
           slot.classList.add("lw-rejected");
           setSlotState(slot, true);
         } else {
-          if (r.verdict === "fix" && r.en && chip) {
+          if ((r.verdict === "fix" || isSentence) && r.en && chip) {
             chip.textContent = r.en;
             chip.dataset.english = r.en;
           }
           if (chip) {
-            chip.dataset.aiVerdict = r.verdict;
+            chip.dataset.aiVerdict = isSentence ? "sentence" : r.verdict;
             if (provider) chip.dataset.aiProvider = provider;
           }
           setSlotState(slot, false);
@@ -305,14 +334,15 @@
   }
 
   function finalizeWithoutAi(slots) {
-    // Fallback when LLM errors/times out: keep suspected names safely in Hebrew,
-    // but reveal regular dictionary words so the extension never looks broken/dead.
+    // Fallback when LLM errors/times out: keep suspected names & untranslated full-sentence slots in Hebrew,
+    // while revealing regular dictionary words so the extension never looks broken/dead.
     isApplyingDomChanges = true;
     try {
       for (const slot of slots) {
         if (!slot.classList.contains("lw-pending")) continue;
-        const isName = slot.dataset.nameSuspect === "true";
-        setSlotState(slot, isName);
+        const keepHebrew =
+          slot.dataset.nameSuspect === "true" || slot.dataset.slotKind === "sentence";
+        setSlotState(slot, keepHebrew);
       }
     } finally {
       isApplyingDomChanges = false;
@@ -357,11 +387,12 @@
       const ctxIndexByText = new Map();
       const hintSet = new Set();
       const items = [];
+      let batchWeight = 0;
 
       while (
         reviewQueue.length > 0 &&
         batchChunks.length < maxChunksPerBatch &&
-        batchSlots.length < maxItemsPerBatch
+        batchWeight < maxItemsPerBatch
       ) {
         const nextChunk = reviewQueue[0];
         if (!nextChunk || !nextChunk.isConnected) {
@@ -374,11 +405,16 @@
           reviewQueue.shift();
           continue;
         }
-        if (batchSlots.length > 0 && batchSlots.length + slots.length > maxItemsPerBatch) {
+        const chunkWeight = slots.reduce(
+          (acc, s) => acc + (s.dataset.slotKind === "sentence" ? 4 : 1),
+          0
+        );
+        if (batchSlots.length > 0 && batchWeight + chunkWeight > maxItemsPerBatch) {
           break;
         }
         reviewQueue.shift();
         batchChunks.push(nextChunk);
+        batchWeight += chunkWeight;
 
         const ctxText = getReviewContext(nextChunk);
         let cIdx = ctxIndexByText.get(ctxText);
@@ -391,15 +427,18 @@
 
         for (const slot of slots) {
           const i = batchSlots.length;
-          const win = buildSlotWindow(nextChunk, slot);
+          const isSentence = slot.dataset.slotKind === "sentence";
+          const win = isSentence ? { around: "", woven: "" } : buildSlotWindow(nextChunk, slot);
           batchSlots.push(slot);
           items.push({
             i,
             c: cIdx,
+            kind: isSentence ? "sentence" : "word",
+            level: slot.dataset.level || currentSettings.targetLevel,
             he: slot.dataset.he,
             stem: slot.dataset.stem || slot.dataset.he,
             prefix: slot.dataset.prefix || "",
-            en: slot.dataset.en,
+            en: slot.dataset.en || "",
             around: win.around,
             woven: win.woven,
             possibleName: slot.dataset.nameSuspect === "true"
@@ -446,6 +485,27 @@
     return (currentSettings.pausedDomains || []).includes(host);
   }
 
+  function isAdOrPeripheralElement(el) {
+    if (el.tagName === "HEADER" && !el.closest("article")) return true;
+    const role = (el.getAttribute("role") || "").toLowerCase();
+    if (role && PERIPHERAL_ROLES.has(role)) return true;
+    if (
+      el.hasAttribute("data-ad") ||
+      el.hasAttribute("data-ad-unit") ||
+      el.hasAttribute("data-google-query-id") ||
+      el.hasAttribute("data-taboola") ||
+      el.hasAttribute("data-ob-template") ||
+      el.hasAttribute("data-sponsored")
+    ) {
+      return true;
+    }
+    const id = el.id || "";
+    if (id && AD_OR_CHROME_RE.test(id)) return true;
+    const cls = typeof el.className === "string" ? el.className : "";
+    if (cls && AD_OR_CHROME_RE.test(cls)) return true;
+    return false;
+  }
+
   function isEditableOrForbidden(node) {
     let el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
     while (el && el !== document.body) {
@@ -463,13 +523,16 @@
       ) {
         return true;
       }
+      if (isAdOrPeripheralElement(el)) {
+        return true;
+      }
       el = el.parentElement;
     }
     return false;
   }
 
-  function collectTextNodes(rootEl) {
-    if (!rootEl || !currentSettings.enabled || isCurrentSitePaused()) return;
+  function walkAndEnqueueTextNodes(rootEl) {
+    if (!rootEl) return;
     if (rootEl.nodeType === Node.ELEMENT_NODE && isEditableOrForbidden(rootEl)) return;
 
     const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
@@ -491,6 +554,20 @@
       processedTextNodes.add(current);
       nodeQueue.push(current);
     }
+  }
+
+  function collectTextNodes(rootEl) {
+    if (!rootEl || !currentSettings.enabled || isCurrentSitePaused()) return;
+
+    // On full-page scan, prioritize <article> / <main> content first so vocabulary caps & LLM calls
+    // serve the real article rather than peripheral page chrome!
+    if (rootEl === document.body) {
+      const primaryBlocks = document.body.querySelectorAll("article, main, [role='main']");
+      for (let i = 0; i < primaryBlocks.length; i++) {
+        walkAndEnqueueTextNodes(primaryBlocks[i]);
+      }
+    }
+    walkAndEnqueueTextNodes(rootEl);
 
     if (nodeQueue.length > 0) {
       scheduleNextBatch(renderGeneration);
@@ -530,11 +607,18 @@
         if (!textNode || !textNode.isConnected || !textNode.parentNode) continue;
 
         const originalText = textNode.nodeValue;
+        const isCloudApi = aiActive && aiProvider === "gemini-api";
         const plan = planTextReplacements(
           originalText,
-          { ...currentSettings, blockNameSuspects: !aiActive },
+          {
+            ...currentSettings,
+            blockNameSuspects: !aiActive,
+            allowSentenceImmersion: isCloudApi,
+            compensateAiRejections: isCloudApi
+          },
           wordCache,
-          pageWordCounts
+          pageWordCounts,
+          pageBudget
         );
 
         if (plan.replacedCount > 0) {
@@ -547,8 +631,11 @@
           pendingExposureDelta += plan.replacedCount;
           for (let i = 0; i < plan.segments.length; i++) {
             const seg = plan.segments[i];
-            if (seg.type === "word" && wordCache[seg.id]) {
-              pendingExposedCacheIds.add(seg.id);
+            if (seg.type === "word") {
+              pendingExposedWordIds.push(seg.id);
+              if (wordCache[seg.id]) {
+                pendingExposedCacheIds.add(seg.id);
+              }
             }
           }
         }
@@ -576,8 +663,28 @@
       statsFlushTimer = null;
       if (pendingExposureDelta === 0) return;
 
-      stats.exposuresToday = (stats.exposuresToday || 0) + pendingExposureDelta;
+      const delta = pendingExposureDelta;
+      stats.exposuresToday = (stats.exposuresToday || 0) + delta;
+      autoState.windowExposures = (autoState.windowExposures || 0) + delta;
       pendingExposureDelta = 0;
+
+      if (!autoState.wordExposures) autoState.wordExposures = {};
+      const threshold = PASSIVE_MASTERY_EXPOSURES || 8;
+      for (let i = 0; i < pendingExposedWordIds.length; i++) {
+        const id = pendingExposedWordIds[i];
+        if (!id) continue;
+        const prev = autoState.wordExposures[id] || 0;
+        const nextCount = prev + 1;
+        autoState.wordExposures[id] = nextCount;
+        if (prev < threshold && nextCount >= threshold) {
+          autoState.passivelyMastered = (autoState.passivelyMastered || 0) + 1;
+        }
+      }
+      pendingExposedWordIds = [];
+      const expKeys = Object.keys(autoState.wordExposures);
+      if (expKeys.length > 1500) {
+        for (let k = 0; k < 300; k++) delete autoState.wordExposures[expKeys[k]];
+      }
 
       let cacheTouched = false;
       for (const id of pendingExposedCacheIds) {
@@ -588,7 +695,7 @@
       }
       pendingExposedCacheIds.clear();
 
-      const payload = { stats };
+      const payload = { stats, autoState };
       if (cacheTouched) payload.wordCache = wordCache;
       Storage.set(payload);
     }, 2200);
@@ -657,6 +764,37 @@
         slot.appendChild(he);
 
         wrapper.appendChild(slot);
+      } else if (seg.type === "sentence") {
+        const slot = document.createElement("span");
+        slot.className = "langweave-slot lw-sentence-slot lw-pending lw-show-he";
+        slot.dataset.slotKind = "sentence";
+        slot.dataset.he = seg.originalHebrew;
+        slot.dataset.level = seg.level;
+        slot.dataset.en = "";
+
+        const chip = document.createElement("bdi");
+        chip.className = "langweave-word langweave-sentence lw-en-part";
+        chip.setAttribute("dir", "ltr");
+        chip.dataset.wordId = seg.id;
+        chip.dataset.english = "";
+        chip.dataset.originalHebrew = seg.originalHebrew;
+        chip.dataset.baseHebrew = seg.originalHebrew;
+        chip.dataset.level = seg.level;
+        chip.dataset.pos = seg.pos || "משפט מלא";
+        chip.dataset.example = "";
+        chip.dataset.contextScore = String(seg.contextScore || 95);
+        chip.dataset.contextReason = seg.contextReason || "";
+        chip.dataset.cached = "false";
+        chip.dataset.slotKind = "sentence";
+        chip.title = `לחץ למקור בעברית (${seg.level})`;
+        slot.appendChild(chip);
+
+        const he = document.createElement("span");
+        he.className = "lw-he-part";
+        he.textContent = seg.originalHebrew;
+        slot.appendChild(he);
+
+        wrapper.appendChild(slot);
       }
     }
     return wrapper;
@@ -692,6 +830,7 @@
     pendingMutationRoots.clear();
     processedTextNodes = new WeakSet();
     pageWordCounts = new Map();
+    pageBudget = { wordCarry: 0, sentenceCarry: 0 };
     closeTooltip();
     restoreOriginalChunks(document.body);
     if (currentSettings.enabled && !isCurrentSitePaused()) {
@@ -726,6 +865,8 @@
       existing.mastered = false;
       existing.lastClickedAt = Date.now();
       stats.clicksToday = (stats.clicksToday || 0) + 1;
+      autoState.windowClicks = (autoState.windowClicks || 0) + 1;
+      if (autoState.wordExposures) autoState.wordExposures[id] = 0;
     } else if (action === "pin") {
       existing.pinned = true;
       existing.mastered = false;
@@ -737,7 +878,7 @@
     }
 
     wordCache[id] = existing;
-    Storage.set({ wordCache, stats });
+    Storage.set({ wordCache, stats, autoState });
     return existing;
   }
 
@@ -752,8 +893,15 @@
     closeTooltip();
 
     const data = chip.dataset;
-    const record = recordWordInteraction(data, "click");
-    chip.dataset.cached = record.mastered ? "false" : "true";
+    const isSentence = data.slotKind === "sentence";
+    if (isSentence) {
+      stats.clicksToday = (stats.clicksToday || 0) + 1;
+      autoState.windowClicks = (autoState.windowClicks || 0) + 1;
+      Storage.set({ stats, autoState });
+    } else {
+      const record = recordWordInteraction(data, "click");
+      chip.dataset.cached = record.mastered ? "false" : "true";
+    }
 
     const tip = document.createElement("div");
     tip.id = "langweave-tooltip";
@@ -776,18 +924,27 @@
       <div class="lw-status-note">נשמרה ב-Cache האישי (תופיע בתדירות גבוהה יותר בהמשך)</div>
     `;
 
-    tip.querySelector(".lw-en-word").textContent = data.english;
-    tip.querySelector(".lw-he-meaning").textContent = `פירוש במקור: "${data.originalHebrew}"`;
+    tip.querySelector(".lw-en-word").textContent = isSentence ? "משפט מתורגם" : data.english;
+    tip.querySelector(".lw-he-meaning").textContent = isSentence
+      ? data.originalHebrew
+      : `פירוש במקור: "${data.originalHebrew}"`;
     tip.querySelector(".lw-meta").textContent = `${data.contextReason} (בהירות הקשר: ${data.contextScore}%)`;
 
     const aiEl = tip.querySelector(".lw-ai-note");
     const providerLabel = data.aiProvider === "gemini-api" ? "Gemini Flash-Lite" : "Gemini Nano";
-    if (data.aiVerdict === "keep") {
+    if (data.aiVerdict === "sentence") {
+      aiEl.textContent = `✓ תורגם לרמת ${data.level} ע״י ${providerLabel}`;
+    } else if (data.aiVerdict === "keep") {
       aiEl.textContent = `✓ אומת בהקשר המשפט ע״י ${providerLabel}`;
     } else if (data.aiVerdict === "fix") {
       aiEl.textContent = `✎ התרגום תוקן לפי הקשר המשפט ע״י ${providerLabel}`;
     } else {
       aiEl.style.display = "none";
+    }
+
+    if (isSentence) {
+      tip.querySelector(".lw-actions").style.display = "none";
+      tip.querySelector(".lw-status-note").textContent = "לחץ על 🔊 להאזנה למשפט המלא באנגלית";
     }
 
     const exEl = tip.querySelector(".lw-example");
@@ -900,12 +1057,23 @@
       {
         settings: DEFAULT_SETTINGS,
         wordCache: {},
-        stats: { exposuresToday: 0, clicksToday: 0 }
+        stats: { exposuresToday: 0, clicksToday: 0 },
+        autoState: DEFAULT_AUTO_STATE || {}
       },
       (data) => {
         currentSettings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
         wordCache = data.wordCache || {};
         stats = data.stats || { exposuresToday: 0, clicksToday: 0 };
+        autoState = { ...(DEFAULT_AUTO_STATE || {}), ...(data.autoState || {}) };
+
+        if (currentSettings.autoMode && typeof evaluateAutoProgression === "function") {
+          const step = evaluateAutoProgression(currentSettings, autoState);
+          currentSettings = step.settings;
+          autoState = step.autoState;
+          if (step.changed || (data.autoState && data.autoState.windowExposures >= 28)) {
+            Storage.set({ settings: currentSettings, autoState });
+          }
+        }
 
         refreshAiState().then(() => {
           if (document.body) {
@@ -930,6 +1098,9 @@
       }
       if (changes.stats) {
         stats = changes.stats.newValue || stats;
+      }
+      if (changes.autoState) {
+        autoState = { ...(DEFAULT_AUTO_STATE || {}), ...(changes.autoState.newValue || {}) };
       }
       if (shouldRerender) {
         refreshAiState().then(rerenderFullPage);

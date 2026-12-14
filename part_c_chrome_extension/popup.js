@@ -1,5 +1,10 @@
 (function () {
-  const { DEFAULT_SETTINGS, applyPaceCalibration } = window.LangWeaveEngine;
+  const {
+    DEFAULT_SETTINGS,
+    DEFAULT_AUTO_STATE,
+    applyPaceCalibration,
+    getDiglotStage
+  } = window.LangWeaveEngine;
 
   const LEVEL_DESCRIPTIONS = {
     A1: "A1 • מתחילים (מילים יומיומיות בסיסיות)",
@@ -16,6 +21,7 @@
   let settings = { ...DEFAULT_SETTINGS };
   let wordCache = {};
   let stats = { exposuresToday: 0, clicksToday: 0 };
+  let autoState = { ...(DEFAULT_AUTO_STATE || {}) };
   let activeHostname = "";
 
   // DOM references
@@ -28,6 +34,12 @@
   const levelPills = document.getElementById("levelPills");
   const densityRange = document.getElementById("densityRange");
   const densityVal = document.getElementById("densityVal");
+  const diglotStageBadge = document.getElementById("diglotStageBadge");
+  const autoModeToggle = document.getElementById("autoModeToggle");
+  const autoModePanel = document.getElementById("autoModePanel");
+  const autoProgressNote = document.getElementById("autoProgressNote");
+  const autoTelemetryBadge = document.getElementById("autoTelemetryBadge");
+  const setAutoStartBtn = document.getElementById("setAutoStartBtn");
   const contextWeightRange = document.getElementById("contextWeightRange");
   const contextWeightVal = document.getElementById("contextWeightVal");
   const skipMasteredToggle = document.getElementById("skipMasteredToggle");
@@ -160,9 +172,28 @@
       btn.classList.toggle("active", btn.dataset.level === settings.targetLevel);
     }
 
-    const densityPct = Math.round((settings.density || 0.12) * 100);
+    const densityPct = Math.round((settings.density || 0.16) * 100);
     densityRange.value = String(densityPct);
     densityVal.textContent = `${densityPct}%`;
+    if (diglotStageBadge && typeof getDiglotStage === "function") {
+      diglotStageBadge.textContent = getDiglotStage(settings.density || 0.16).shortLabel;
+    }
+
+    const autoOn = Boolean(settings.autoMode);
+    autoModeToggle.checked = autoOn;
+    autoModePanel.style.display = autoOn ? "" : "none";
+    if (autoOn) {
+      const startPct = Math.round((settings.autoStartDensity || 0.12) * 100);
+      const startLvl = settings.autoStartLevel || "B1";
+      const winExp = autoState.windowExposures || 0;
+      const winClk = autoState.windowClicks || 0;
+      const passiveCount = autoState.passivelyMastered || 0;
+      autoProgressNote.textContent =
+        autoState.lastReason ||
+        `נקודת התחלה: ${startLvl} • ${startPct}%. מתקדם אוטומטית בין כתבות.`;
+      autoTelemetryBadge.textContent = `ניטור: ${winExp}/28 חשיפות • ${winClk} לחיצות • ${passiveCount} נקלטו פסיבית`;
+      setAutoStartBtn.textContent = `↺ חזרה להתחלה (${startLvl} • ${startPct}%)`;
+    }
 
     const ctxPct = Math.round((settings.contextWeight ?? 0.68) * 100);
     contextWeightRange.value = String(ctxPct);
@@ -312,7 +343,39 @@
     const pct = Number(densityRange.value);
     densityVal.textContent = `${pct}%`;
     settings.density = +(pct / 100).toFixed(2);
+    if (diglotStageBadge && typeof getDiglotStage === "function") {
+      diglotStageBadge.textContent = getDiglotStage(settings.density).shortLabel;
+    }
     saveSettingsDebounced();
+  });
+
+  autoModeToggle.addEventListener("change", () => {
+    settings.autoMode = autoModeToggle.checked;
+    if (settings.autoMode) {
+      // Lock the currently chosen level & density as the user's starting point!
+      settings.autoStartLevel = settings.targetLevel;
+      settings.autoStartDensity = settings.density;
+      autoState.windowExposures = 0;
+      autoState.windowClicks = 0;
+      autoState.lastReason = `נקבעה נקודת התחלה: ${settings.targetLevel} • ${Math.round(settings.density * 100)}%. המערכת תעלה בהדרגה בין כתבות.`;
+      saveState({ settings, autoState });
+      showToast("מצב אוטומטי הופעל ✓");
+    } else {
+      saveState({ settings });
+      showToast("עברת למצב ידני");
+    }
+    renderUI();
+  });
+
+  setAutoStartBtn.addEventListener("click", () => {
+    settings.targetLevel = settings.autoStartLevel || "B1";
+    settings.density = settings.autoStartDensity || 0.12;
+    autoState.windowExposures = 0;
+    autoState.windowClicks = 0;
+    autoState.lastReason = `אופס חזרה לנקודת ההתחלה (${settings.targetLevel} • ${Math.round(settings.density * 100)}%).`;
+    saveState({ settings, autoState });
+    renderUI();
+    showToast("חזר לנקודת ההתחלה ↺");
   });
 
   contextWeightRange.addEventListener("input", () => {
@@ -449,12 +512,14 @@
           settings: DEFAULT_SETTINGS,
           wordCache: {},
           stats: { exposuresToday: 0, clicksToday: 0 },
+          autoState: DEFAULT_AUTO_STATE || {},
           geminiApiKey: ""
         },
         (data) => {
           settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
           wordCache = data.wordCache || {};
           stats = data.stats || stats;
+          autoState = { ...(DEFAULT_AUTO_STATE || {}), ...(data.autoState || {}) };
           geminiApiKey = (data.geminiApiKey || "").trim();
           geminiApiKeyInput.value = geminiApiKey;
           renderUI();

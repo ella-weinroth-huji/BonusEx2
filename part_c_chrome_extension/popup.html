@@ -51,10 +51,37 @@
 
       <div class="slider-group">
         <div class="field-header">
-          <label for="densityRange">אחוז החלפת מילים בעמוד</label>
-          <span id="densityVal" class="val-pill">16%</span>
+          <label for="densityRange">צפיפות אנגלית בעמוד (Diglot 4%–100%)</label>
+          <div class="density-badges">
+            <span id="diglotStageBadge" class="badge">שלב 1: מילים</span>
+            <span id="densityVal" class="val-pill">16%</span>
+          </div>
         </div>
-        <input type="range" id="densityRange" min="4" max="35" step="1" value="16" />
+        <input type="range" id="densityRange" min="4" max="100" step="1" value="16" />
+        <div class="range-hints">
+          <span>4% מילים</span>
+          <span>45% צירופים</span>
+          <span>100% אנגלית מלאה</span>
+        </div>
+      </div>
+
+      <!-- v3: Research-based Automatic Progression Mode -->
+      <div class="auto-mode-box">
+        <div class="field-header">
+          <span class="card-title">📈 התקדמות אוטומטית (מבוססת מחקר)</span>
+          <label class="switch" title="העלה צפיפות ורמת CEFR אוטומטית לפי חשיפות ומיעוט לחיצות">
+            <input type="checkbox" id="autoModeToggle" />
+            <span class="slider"></span>
+          </label>
+        </div>
+        <p class="cache-hint">מתחיל מהרמה והאחוז שבחרת, ועולה לבד בין כתבות כששיעור ההבנה ללא לחיצה גבוה (מודל הכיסוי של Nation 95%+ ו-8 חשיפות לרכישה פסיבית).</p>
+        <div id="autoModePanel" class="auto-mode-panel" style="display: none">
+          <div id="autoProgressNote" class="auto-note">מוכן להתחלה — קרא כתבה והמערכת תתאים את הקצב.</div>
+          <div class="checkbox-row">
+            <span id="autoTelemetryBadge" class="badge">חלון ניטור: 0/28 חשיפות</span>
+            <button type="button" id="setAutoStartBtn" class="link-btn">📍 אפס לנקודת ההתחלה</button>
+          </div>
+        </div>
       </div>
 
       <div class="slider-group">
