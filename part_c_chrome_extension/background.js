@@ -40,7 +40,7 @@ CRITICAL RULES — judge "around" and "woven":
    - If "prefix-[en]" is ungrammatical or unnatural in context, return "reject".
 3. CONTENT VOCABULARY ONLY: Only approve real vocabulary content words (nouns, verbs, adjectives, meaningful adverbs). NEVER return "fix" with English function words/prepositions/articles/auxiliaries ("of", "in", "to", "for", "with", "by", "at", "on", "as", "the", "is", "are", "this", "that", "these", "it", "so"). Return "reject" instead.
 4. PROPER NAMES: Reject all person names, surnames, places, parties, organizations, brands (e.g. "מאיר כהן" -> reject "מאיר"; "מגור" -> reject).
-5. FULL-SENTENCE IMMERSION (when candidate has "kind": "sentence"): Translate the entire "hebrew" sentence accurately and naturally into clear, idiomatic English calibrated to CEFR level "level" (preserving all proper names, numbers, and punctuation). Return {"i": <i>, "verdict": "fix", "en": "<full English sentence>"}.
+5. LOGICAL CLAUSE / SENTENCE IMMERSION (when candidate has "kind": "sentence"): "hebrew" is a logical clause or sentence extracted from contexts[c] (its trailing comma or period is already kept outside). Translate ONLY "hebrew" (do NOT translate surrounding clauses from contexts[c]!) into natural, idiomatic English calibrated to CEFR level "level", using contexts[c] only to resolve meaning/pronouns. Do NOT add a trailing comma or period if "hebrew" does not end with one. Return {"i": <i>, "verdict": "fix", "en": "<English clause or sentence>"}.
 
 Verdicts (JSON {"results":[{"i":0,"verdict":"keep"|"fix"|"reject","en"?:string}]}):
 - "keep": (word/phrase) "english" is accurate in context AND "woven" works cleanly.
@@ -93,6 +93,7 @@ let rankedApiModels = [];         // e.g. ["models/gemini-3.5-flash-lite", "mode
 let activeApiModel = "";          // winning model that succeeded
 let activeConfigMode = "schema";  // "schema" | "json" | "plain"
 let modelDiscoveryPromise = null;
+const overloadedUntil = new Map(); // modelName -> timestamp ms (60s cooldown after 503/429)
 
 let baseSessionPromise = null;
 let nanoQueue = Promise.resolve();
@@ -238,7 +239,10 @@ function hasPromptApi() {
 async function getNanoAvailability() {
   if (!hasPromptApi()) return "unsupported";
   try {
-    return await self.LanguageModel.availability(MODEL_OPTIONS);
+    return await Promise.race([
+      self.LanguageModel.availability(MODEL_OPTIONS),
+      new Promise((resolve) => setTimeout(() => resolve("unavailable"), 800))
+    ]);
   } catch (_) {
     return "unavailable";
   }
@@ -384,7 +388,12 @@ function normalizeResults(request, parsed, fallbackKeepRegular = false) {
     let en = typeof r.en === "string" ? r.en.trim() : "";
 
     if (item.kind === "sentence") {
-      if (verdict !== "reject" && en.length >= 3 && en.length <= 900 && /[A-Za-z]/.test(en) && !/[<>]/.test(en)) {
+      if (verdict !== "reject" && en.length >= 2 && en.length <= 900 && /[A-Za-z]/.test(en) && !/[<>]/.test(en)) {
+        // Strip trailing comma/period if the Hebrew clause didn't end with one (delimiter is outside <bdi>)
+        const heTrim = ((item.he || "") + "").trim();
+        if (!/[.!?;:,]$/.test(heTrim)) {
+          en = en.replace(/[.,;:]+$/, "").trim();
+        }
         byIdx.set(r.i, { i: r.i, verdict: "fix", en });
       } else {
         byIdx.set(r.i, { i: r.i, verdict: "reject" });
@@ -494,47 +503,67 @@ async function callGeminiSingleAttempt(batch, apiKey, modelName, mode) {
  */
 async function reviewWithGeminiApi(batch, apiKey, forceRediscover = false) {
   const candidates = await resolveGeminiModels(apiKey, forceRediscover);
-  const orderedModels = activeApiModel && candidates.includes(activeApiModel)
-    ? [activeApiModel, ...candidates.filter((m) => m !== activeApiModel)]
-    : candidates;
+  const now = Date.now();
+  const baseOrder =
+    activeApiModel && candidates.includes(activeApiModel)
+      ? [activeApiModel, ...candidates.filter((m) => m !== activeApiModel)]
+      : candidates;
+  // Put healthy (non-cooldown) models ahead of recently overloaded 503/429 models
+  const healthy = baseOrder.filter((m) => (overloadedUntil.get(m) || 0) <= now);
+  const cooling = baseOrder.filter((m) => (overloadedUntil.get(m) || 0) > now);
+  const orderedModels = [...healthy, ...cooling];
 
   let lastErr = null;
   for (let mIdx = 0; mIdx < orderedModels.length; mIdx++) {
     const modelName = orderedModels[mIdx];
+    const isCurrentWinner = modelName === activeApiModel;
     const modes =
-      mIdx === 0 && activeConfigMode === "json"
+      isCurrentWinner && activeConfigMode === "json"
         ? ["json", "plain"]
-        : mIdx === 0 && activeConfigMode === "plain"
+        : isCurrentWinner && activeConfigMode === "plain"
           ? ["plain"]
           : ["schema", "json", "plain"];
 
     for (const mode of modes) {
       try {
         const results = await callGeminiSingleAttempt(batch, apiKey, modelName, mode);
+        overloadedUntil.delete(modelName);
         activeApiModel = modelName;
         activeConfigMode = mode;
         return results;
       } catch (err) {
         lastErr = err;
-        if (err && err.status === 429) {
-          await new Promise((r) => setTimeout(r, 1500));
+        const st = err && err.status;
+        if (st === 503 || st === 500 || st === 502 || st === 504) {
+          // Model overloaded / unavailable right now -> 60s cooldown & immediately fail over to next model!
+          overloadedUntil.set(modelName, Date.now() + 60000);
+          break;
+        }
+        if (st === 429) {
+          overloadedUntil.set(modelName, Date.now() + 45000);
+          // If another model is available, fail over immediately without stalling; otherwise backoff 1.2s
+          if (mIdx + 1 < orderedModels.length) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 1200));
           try {
             const retryRes = await callGeminiSingleAttempt(batch, apiKey, modelName, mode);
+            overloadedUntil.delete(modelName);
             activeApiModel = modelName;
             activeConfigMode = mode;
             return retryRes;
           } catch (retryErr) {
             lastErr = retryErr;
-            break; // try next model if this model's quota is exhausted
+            break;
           }
         }
-        if (err && err.status === 400) {
+        if (st === 400) {
           continue; // step down to simpler configMode ("json" -> "plain"), then next model
         }
-        if (err && err.status === 404) {
+        if (st === 404) {
           break; // model not found -> try next model
         }
-        // Auth error (401/403) or network error: fail immediately
+        // Network error or auth error (401/403): stop trying other cloud models
         throw err;
       }
     }
@@ -608,8 +637,44 @@ async function reviewBatch(rawRequest) {
   };
 
   let freshResults;
+  let actualProvider = provider;
+  let shouldCache = true;
+
   if (apiKey) {
-    freshResults = await reviewWithGeminiApi(subBatch, apiKey, false);
+    try {
+      freshResults = await reviewWithGeminiApi(subBatch, apiKey, false);
+      lastAiError = "";
+    } catch (apiErr) {
+      lastAiError = String((apiErr && apiErr.message) || apiErr);
+      // Automatic Tier-2 failover: try on-device Gemini Nano if available!
+      const nanoAvail = await getNanoAvailability();
+      if (nanoAvail === "available") {
+        actualProvider = "gemini-nano";
+        shouldCache = false; // temporary failover; let cloud retry once recovered
+        const wordOnlyItems = uncachedItems.filter((it) => it.kind !== "sentence");
+        let nanoWordMap = new Map();
+        if (wordOnlyItems.length > 0) {
+          try {
+            const nanoRes = await enqueueNano(() =>
+              reviewWithNano({
+                contexts: compactContexts,
+                nameHints: batch.nameHints || [],
+                items: wordOnlyItems
+              })
+            );
+            nanoWordMap = new Map(nanoRes.map((r) => [r.i, r]));
+          } catch (_) {}
+        }
+        freshResults = uncachedItems.map((it) => {
+          if (it.kind === "sentence") {
+            return { i: it.i, verdict: "reject", fallbackWeave: true };
+          }
+          return nanoWordMap.get(it.i) || { i: it.i, verdict: it.possibleName ? "reject" : "keep" };
+        });
+      } else {
+        throw apiErr; // Tier-3 failover in content.js will weave with local dictionary!
+      }
+    }
   } else {
     freshResults = await enqueueNano(async () => {
       const availability = await getNanoAvailability();
@@ -618,21 +683,23 @@ async function reviewBatch(rawRequest) {
       }
       return reviewWithNano(subBatch);
     });
+    lastAiError = "";
   }
 
   for (let k = 0; k < uncachedItems.length; k++) {
     const item = uncachedItems[k];
     const res = freshResults[k] || { i: item.i, verdict: "reject" };
-    cacheSet(item._cacheKey, { verdict: res.verdict, en: res.en });
+    if (shouldCache) {
+      cacheSet(item._cacheKey, { verdict: res.verdict, en: res.en });
+    }
     finalByIdx.set(item.i, res);
   }
 
-  lastAiError = "";
   reviewedWordsCount += uncachedItems.length;
 
   return {
     ok: true,
-    provider,
+    provider: actualProvider,
     model: activeApiModel ? activeApiModel.replace(/^models\//, "") : undefined,
     results: batch.items.map((it) => finalByIdx.get(it.i))
   };

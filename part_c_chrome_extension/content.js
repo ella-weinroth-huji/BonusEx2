@@ -305,7 +305,107 @@
     slot.classList.remove("lw-pending");
   }
 
-  function applyReviewResults(slots, results, provider) {
+  /** Check whether `root` still has any VISIBLE Hebrew characters (ignoring hidden .lw-he-part / .lw-en-part). */
+  function hasVisibleHebrew(root) {
+    function walk(node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        return /[\u0590-\u05FF]/.test(node.nodeValue || "");
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return false;
+      const el = node;
+      if (el.classList.contains("lw-he-part")) {
+        const slot = el.parentElement;
+        if (slot && !slot.classList.contains("lw-show-he")) return false;
+      }
+      if (el.classList.contains("lw-en-part")) {
+        const slot = el.parentElement;
+        if (slot && slot.classList.contains("lw-show-he")) return false;
+      }
+      for (let c = el.firstChild; c; c = c.nextSibling) {
+        if (walk(c)) return true;
+      }
+      return false;
+    }
+    return walk(root);
+  }
+
+  /**
+   * When an entire paragraph/chunk has been translated into English clauses (zero visible Hebrew left),
+   * switch its enclosing block to clean LTR (`direction: ltr; text-align: left`) so English punctuation
+   * and multi-line wrapping never distort inside an RTL container!
+   */
+  function updateChunkBidiLayout(chunk) {
+    if (!chunk || !chunk.isConnected) return;
+    const hasTranslatedClause = Boolean(
+      chunk.querySelector("span.lw-sentence-slot:not(.lw-show-he)")
+    );
+    if (!hasTranslatedClause) return;
+
+    const block = chunk.closest("p, li, blockquote, h1, h2, h3, h4, dd, figcaption");
+    if (block && !hasVisibleHebrew(block)) {
+      block.classList.add("lw-block-ltr");
+      chunk.classList.remove("lw-inline-ltr");
+    } else if (!hasVisibleHebrew(chunk)) {
+      chunk.classList.add("lw-inline-ltr");
+    }
+  }
+
+  /**
+   * Tier-3 failover for `sentence` slots when cloud models return 503/offline:
+   * dynamically weaves the clause's Hebrew text using the local dictionary + phrase engine
+   * so high-density pages gracefully degrade to lexical weaving instead of staying plain Hebrew!
+   */
+  function weaveSentenceSlotFallback(slot) {
+    const heText = slot.dataset.he || "";
+    if (!heText || !slot.parentNode) {
+      setSlotState(slot, true);
+      return;
+    }
+    const fbPlan = planTextReplacements(
+      heText,
+      {
+        ...currentSettings,
+        density: Math.min(Number(currentSettings.density) || 0.16, 0.42),
+        allowSentenceImmersion: false,
+        blockNameSuspects: true,
+        compensateAiRejections: false
+      },
+      wordCache,
+      pageWordCounts,
+      pageBudget
+    );
+    if (!fbPlan || fbPlan.replacedCount === 0) {
+      setSlotState(slot, true);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < fbPlan.segments.length; i++) {
+      const seg = fbPlan.segments[i];
+      if (seg.type === "text") {
+        frag.appendChild(document.createTextNode(seg.value));
+      } else if (seg.type === "word") {
+        const chip = document.createElement("bdi");
+        chip.className = "langweave-word";
+        chip.setAttribute("dir", "ltr");
+        chip.textContent = seg.english;
+        chip.dataset.wordId = seg.id;
+        chip.dataset.english = seg.english;
+        chip.dataset.originalHebrew = seg.originalHebrew;
+        chip.dataset.baseHebrew = seg.baseHebrew;
+        chip.dataset.level = seg.level;
+        chip.dataset.pos = seg.pos || "מילה";
+        chip.dataset.example = seg.example || "";
+        chip.dataset.contextScore = String(seg.contextScore);
+        chip.dataset.contextReason = seg.contextReason || "";
+        chip.dataset.cached = seg.isCachedForPractice ? "true" : "false";
+        chip.title = `לחץ לתרגום (${seg.level})`;
+        frag.appendChild(chip);
+      }
+    }
+    slot.parentNode.replaceChild(frag, slot);
+  }
+
+  function applyReviewResults(slots, results, provider, chunksToRefresh) {
     isApplyingDomChanges = true;
     try {
       for (const r of results) {
@@ -313,6 +413,10 @@
         if (!slot) continue;
         const chip = slot.querySelector("bdi.langweave-word");
         const isSentence = slot.dataset.slotKind === "sentence";
+        if (isSentence && r.fallbackWeave) {
+          weaveSentenceSlotFallback(slot);
+          continue;
+        }
         if (r.verdict === "reject" || (isSentence && !r.en)) {
           slot.classList.add("lw-rejected");
           setSlotState(slot, true);
@@ -328,21 +432,27 @@
           setSlotState(slot, false);
         }
       }
+      if (chunksToRefresh) {
+        for (const ch of chunksToRefresh) updateChunkBidiLayout(ch);
+      }
     } finally {
       isApplyingDomChanges = false;
     }
   }
 
   function finalizeWithoutAi(slots) {
-    // Fallback when LLM errors/times out: keep suspected names & untranslated full-sentence slots in Hebrew,
-    // while revealing regular dictionary words so the extension never looks broken/dead.
+    // Fallback when all LLM tiers error/time out: weave sentence slots locally with the dictionary,
+    // keep suspected names safely in Hebrew, and reveal regular dictionary words!
     isApplyingDomChanges = true;
     try {
       for (const slot of slots) {
         if (!slot.classList.contains("lw-pending")) continue;
-        const keepHebrew =
-          slot.dataset.nameSuspect === "true" || slot.dataset.slotKind === "sentence";
-        setSlotState(slot, keepHebrew);
+        if (slot.dataset.slotKind === "sentence") {
+          weaveSentenceSlotFallback(slot);
+        } else {
+          const keepHebrew = slot.dataset.nameSuspect === "true";
+          setSlotState(slot, keepHebrew);
+        }
       }
     } finally {
       isApplyingDomChanges = false;
@@ -465,13 +575,23 @@
 
         if (res && res.ok && Array.isArray(res.results)) {
           consecutiveAiFailures = 0;
-          applyReviewResults(batchSlots, res.results, res.provider || aiProvider);
+          applyReviewResults(batchSlots, res.results, res.provider || aiProvider, batchChunks);
         } else {
           consecutiveAiFailures++;
           finalizeWithoutAi(batchSlots);
           const errStr = (res && res.error) || "";
-          if (errStr.startsWith("model-") || consecutiveAiFailures >= 2) {
+          if (errStr.startsWith("model-")) {
             aiActive = false;
+          } else if (consecutiveAiFailures >= 2) {
+            // Temporary 25s cooldown on cloud outage (503) so scrolling works immediately via dictionary,
+            // then automatically retries cloud AI once the outage clears!
+            aiActive = false;
+            setTimeout(() => {
+              if (currentSettings.aiReview && isExtensionAlive()) {
+                aiActive = true;
+                consecutiveAiFailures = 0;
+              }
+            }, 25000);
           }
         }
         pumpReviewQueue();
@@ -804,6 +924,10 @@
     if (!rootEl) return;
     isApplyingDomChanges = true;
     try {
+      const ltrBlocks = rootEl.querySelectorAll(".lw-block-ltr");
+      for (let b = 0; b < ltrBlocks.length; b++) {
+        ltrBlocks[b].classList.remove("lw-block-ltr");
+      }
       const chunks = rootEl.querySelectorAll("span.langweave-chunk");
       for (let i = 0; i < chunks.length; i++) {
         const chunk = chunks[i];

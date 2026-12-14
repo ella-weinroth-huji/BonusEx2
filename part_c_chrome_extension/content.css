@@ -231,3 +231,15 @@ bdi.langweave-word.langweave-sentence {
   border-bottom-width: 1.5px;
   line-height: inherit;
 }
+
+/* Clean LTR alignment when an entire paragraph/block has been immersed in English */
+.lw-block-ltr {
+  direction: ltr !important;
+  text-align: left !important;
+  unicode-bidi: isolate;
+}
+
+span.langweave-chunk.lw-inline-ltr {
+  direction: ltr;
+  unicode-bidi: isolate;
+}

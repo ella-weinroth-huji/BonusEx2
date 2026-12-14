@@ -117,8 +117,11 @@
           ? bgStatus.model
           : "Gemini Flash";
       if (lastErr) {
-        aiStatus.style.color = "#fca5a5";
-        aiStatus.textContent = `⚠ שגיאת API: ${lastErr.slice(0, 75)}`;
+        const isTransient = /\b(503|429|500|502|504)\b/.test(lastErr);
+        aiStatus.style.color = isTransient ? "#fcd34d" : "#fca5a5";
+        aiStatus.textContent = isTransient
+          ? `⚡ עומס רגעי במודל — עובר אוטומטית לגיבוי (${modelLabel})${countSuffix}`
+          : `⚠ שגיאת API: ${lastErr.slice(0, 75)}`;
       } else {
         aiStatus.textContent = `✓ Gemini API פעיל (${modelLabel})${countSuffix}`;
       }

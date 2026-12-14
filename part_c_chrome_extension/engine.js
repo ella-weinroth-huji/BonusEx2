@@ -656,11 +656,96 @@
     return { segments, replacedCount: chosen.length, nameHints: nameInfo.spans };
   }
 
+  function countHebrewWords(str) {
+    const m = str && str.match(/[\u0590-\u05FF"״׳'-]{2,}/g);
+    return m ? m.length : 0;
+  }
+
+  /**
+   * Split prose into logical syntactic clauses:
+   *   - Short/medium sentences (<= 10 Hebrew words) stay intact.
+   *   - Longer sentences (> 10 Hebrew words) split at clause delimiters (`, `, `; `, `: `, ` – `, ` — `)
+   *     while merging tiny <4-word fragments (like "כאמור," or short list items) with their neighbor,
+   *     and keeping trailing punctuation/delimiters OUTSIDE `core` so RTL/LTR BiDi punctuation never flips!
+   */
+  function splitIntoLogicalClauses(text) {
+    const sentRe = /[^.!?\n]+(?:[.!?]+(?=\s|$)|\n+)?\s*/g;
+    const rawSentences = text.match(sentRe) || [text];
+    const clauses = [];
+
+    for (const sent of rawSentences) {
+      if (countHebrewWords(sent) <= 10) {
+        const leadWs = (sent.match(/^\s*/) || [""])[0];
+        const trailMatch = sent.match(/([.!?;:,]*\s*)$/);
+        const delim = trailMatch ? trailMatch[1] : "";
+        const core = sent.slice(leadWs.length, sent.length - delim.length);
+        clauses.push({ raw: sent, leadWs, core, delim });
+        continue;
+      }
+
+      const delimRe = /(?:[,;:]\s+|\s+[–—-]\s+)/g;
+      const pieces = [];
+      let lastIdx = 0;
+      let m;
+      while ((m = delimRe.exec(sent)) !== null) {
+        pieces.push({
+          body: sent.slice(lastIdx, m.index),
+          sep: m[0]
+        });
+        lastIdx = m.index + m[0].length;
+      }
+      pieces.push({ body: sent.slice(lastIdx), sep: "" });
+
+      const merged = [];
+      let accBody = "";
+      for (let i = 0; i < pieces.length; i++) {
+        const p = pieces[i];
+        const candidateBody = accBody + p.body;
+        const isLast = i === pieces.length - 1;
+        const tailWords = !isLast
+          ? countHebrewWords(
+              pieces
+                .slice(i + 1)
+                .map((x) => x.body)
+                .join(" ")
+            )
+          : 99;
+
+        if (!isLast && (countHebrewWords(candidateBody) < 4 || tailWords < 4)) {
+          accBody = candidateBody + p.sep;
+        } else {
+          merged.push({ body: candidateBody, sep: p.sep });
+          accBody = "";
+        }
+      }
+      if (accBody) {
+        if (merged.length > 0) {
+          const last = merged[merged.length - 1];
+          last.body = last.body + last.sep + accBody;
+          last.sep = "";
+        } else {
+          merged.push({ body: accBody, sep: "" });
+        }
+      }
+
+      for (const item of merged) {
+        const full = item.body + item.sep;
+        const leadWs = (item.body.match(/^\s*/) || [""])[0];
+        const endPunctMatch = item.body.match(/([.!?]+)$/);
+        const endPunct = endPunctMatch ? endPunctMatch[1] : "";
+        const core = item.body.slice(leadWs.length, item.body.length - endPunct.length);
+        const delim = endPunct + item.sep;
+        clauses.push({ raw: full, leadWs, core, delim });
+      }
+    }
+    return clauses;
+  }
+
   /**
    * Plan Diglot replacements across the full 4%..100% range:
    *   - 4%..45%: fractional word & multi-word phrase weaving.
-   *   - 46%..100% (with `allowSentenceImmersion`): hybrid alternating full-sentence English
-   *     immersion + 45% word/phrase weaving, reaching 100% English sentences at 100%!
+   *   - 46%..100% (with `allowSentenceImmersion`): hybrid alternating logical-clause English
+   *     immersion + 45% word/phrase weaving, reaching 100% English at 100%!
    */
   function planTextReplacements(text, settingsInput, wordCacheInput, pageCountsInput, pageBudgetInput) {
     const settings = { ...DEFAULT_SETTINGS, ...(settingsInput || {}) };
@@ -674,27 +759,25 @@
 
     const canImmerseSentences = Boolean(settings.allowSentenceImmersion) && density > 0.45;
     if (!canImmerseSentences) {
-      // Slightly over-provision when cloud AI review is active (~18% rejection compensation)
       const compensated = settings.compensateAiRejections
         ? Math.min(1.0, density * 1.18)
         : density;
       return planWordWeaveSpan(text, settings, wordCache, pageCounts, pageBudgetInput, compensated);
     }
 
-    // Stage 3 & Stage 4 (46%..100%): sentence-level L2 immersion + woven L1/L2 scaffolding!
+    // Stage 3 & Stage 4 (46%..100%): logical-clause L2 immersion + woven L1/L2 scaffolding!
     const sentenceShare = density >= 0.98 ? 1.0 : Math.min(1.0, (density - 0.45) / 0.55);
-    const minSentWords = density >= 0.86 ? 3 : 5;
+    const minClauseWords = density >= 0.86 ? 3 : 4;
 
-    // Split text into sentence-like spans while keeping exact whitespace & punctuation
-    const rawSentences = text.match(/[^.!?\n]+[.!?\n]*\s*/g) || [text];
+    const clauses = splitIntoLogicalClauses(text);
     const allSegments = [];
     const hintSet = new Set();
     let totalReplaced = 0;
 
-    for (const part of rawSentences) {
-      const hebMatches = part.match(/[\u0590-\u05FF"״׳'-]{2,}/g) || [];
-      if (hebMatches.length < minSentWords) {
-        const sub = planWordWeaveSpan(part, settings, wordCache, pageCounts, pageBudgetInput, 0.45);
+    for (const cl of clauses) {
+      const wordCount = countHebrewWords(cl.core);
+      if (wordCount < minClauseWords || !cl.core) {
+        const sub = planWordWeaveSpan(cl.raw, settings, wordCache, pageCounts, pageBudgetInput, 0.45);
         allSegments.push(...sub.segments);
         totalReplaced += sub.replacedCount;
         for (const h of sub.nameHints || []) hintSet.add(h);
@@ -717,24 +800,22 @@
       }
 
       if (immerseThis) {
-        const leadWs = (part.match(/^\s*/) || [""])[0];
-        const trailWs = (part.match(/\s*$/) || [""])[0];
-        const core = part.slice(leadWs.length, part.length - trailWs.length);
-        if (leadWs) allSegments.push({ type: "text", value: leadWs });
+        if (cl.leadWs) allSegments.push({ type: "text", value: cl.leadWs });
         allSegments.push({
           type: "sentence",
-          id: `sentence_${settings.targetLevel}`,
+          id: `clause_${settings.targetLevel}`,
           english: "",
-          originalHebrew: core,
+          originalHebrew: cl.core,
+          isFullSentenceEnd: /[.!?]/.test(cl.delim),
           level: settings.targetLevel,
-          pos: "משפט מלא",
+          pos: "פסוקית / משפט",
           contextScore: 95,
-          contextReason: `טבילה תחבירית מלאה (Diglot Stage ${density >= 0.86 ? 4 : 3})`
+          contextReason: `תרגום פסוקית לוגית (Diglot Stage ${density >= 0.86 ? 4 : 3})`
         });
-        if (trailWs) allSegments.push({ type: "text", value: trailWs });
-        totalReplaced += Math.max(1, Math.round(hebMatches.length * 0.5));
+        if (cl.delim) allSegments.push({ type: "text", value: cl.delim });
+        totalReplaced += Math.max(1, Math.round(wordCount * 0.5));
       } else {
-        const sub = planWordWeaveSpan(part, settings, wordCache, pageCounts, pageBudgetInput, 0.45);
+        const sub = planWordWeaveSpan(cl.raw, settings, wordCache, pageCounts, pageBudgetInput, 0.45);
         allSegments.push(...sub.segments);
         totalReplaced += sub.replacedCount;
         for (const h of sub.nameHints || []) hintSet.add(h);
@@ -866,6 +947,7 @@
     computeCefrFit,
     computeEffectiveGap,
     getDiglotStage,
+    splitIntoLogicalClauses,
     detectNameSuspects,
     planTextReplacements,
     applyPaceCalibration,
