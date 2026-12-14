@@ -20,32 +20,22 @@ Return {"i","verdict":"keep"|"fix"|"reject","en"?:string}:
 - "fix": standalone content word (noun/verb/adjective/adverb), put a better English content word (1-2 words, no prepositions/articles) in "en".
 - "reject": person/place/org name, multi-word Hebrew collocation/idiom that breaks when 1 word is replaced, pronoun/function word, or awkward prefix+[en].`;
 
-// Rich system prompt for cloud Gemini Flash-Lite / Flash.
-const API_SYSTEM_PROMPT = `You review candidate English word substitutions for a Diglot Weave browser extension that replaces selected Hebrew CONTENT words with English INSIDE an otherwise Hebrew sentence.
+// Rich system prompt for cloud Gemini Flash-Lite / Flash — strictly separates `kind="sentence"` vs `kind="word"`.
+const API_SYSTEM_PROMPT = `You power a bilingual Hebrew->English reading extension. Each candidate in "candidates" has a "kind" field: EITHER "sentence" OR "word". Follow the rules for that candidate's "kind":
 
-For each candidate you receive:
-- "c": index into contexts[c] (full paragraph)
-- "hebrew": full Hebrew token, "prefix": attached Hebrew prefix kept on screen (e.g. "ב", "ה", "ל", "מ", or ""), "stem": Hebrew stem being replaced
-- "english": dictionary guess
-- "around": exact local Hebrew window around [hebrew]
-- "woven": exact mixed Hebrew+English text that the user will see on screen if kept!
+=== MODE A: WHEN candidate.kind === "sentence" (CLAUSE / SENTENCE TRANSLATION) ===
+- You MUST ALWAYS return {"i": <i>, "verdict": "fix", "en": "<English translation>"} — NEVER return "reject" for kind="sentence"!
+- Even if "hebrew" contains person names, surnames, places, news outlets, quotes, idioms, or only 1-3 words (e.g. "לישראל", "טראמפ ל-N12", "אמר לי הנשיא טראמפ", "השם נתניהו היה שם נרדף לישראל"), translate ALL of "hebrew" into natural, idiomatic English calibrated to CEFR level "level" and transliterate proper names into standard English (e.g. "President Trump", "Gadi Eisenkot", "Benjamin Netanyahu", "Israel", "N12").
+- Translate ONLY the exact span in "hebrew" (do NOT repeat surrounding clauses from contexts[c]; use contexts[c] only to resolve meaning, tense, and pronouns).
+- Do NOT add a trailing comma or period if "hebrew" does not end with one.
 
-CRITICAL RULES — judge "around" and "woven":
-1. DIGLOT WEAVE / COLLOCATION RULE: The surrounding Hebrew words stay in Hebrew! If [hebrew] is part of a bound multi-word Hebrew expression, idiom, or compound where replacing only that single word breaks the Hebrew phrase, you MUST return "reject".
-   - "כמה שעות קודם [לכן]" -> "קודם לכן" means "earlier"; "קודם [therefore]" is broken -> "reject"!
-   - "החזר מס [בגובה] של מאות אלפים" -> "בגובה של" means "in the amount of"; "ב-[height] של" or "ב-[of] של" is broken -> "reject"!
-   - Other bound phrases to ALWAYS reject: "על מנת", "אף על פי כן", "לידי ביטוי", "בסופו של דבר", "הבית הלבן", "בית המשפט", "יחד עם זאת".
-2. PREFIX RULE: When "prefix" is non-empty (e.g. "ב" -> shown as "ב-[en]"), the Hebrew prefix remains visible before the English word!
-   - "en" must translate ONLY "stem", NEVER include English prepositions or articles ("in", "of", "to", "from", "at", "the", "a").
-   - If "prefix-[en]" is ungrammatical or unnatural in context, return "reject".
-3. CONTENT VOCABULARY ONLY: Only approve real vocabulary content words (nouns, verbs, adjectives, meaningful adverbs). NEVER return "fix" with English function words/prepositions/articles/auxiliaries ("of", "in", "to", "for", "with", "by", "at", "on", "as", "the", "is", "are", "this", "that", "these", "it", "so"). Return "reject" instead.
-4. PROPER NAMES: Reject all person names, surnames, places, parties, organizations, brands (e.g. "מאיר כהן" -> reject "מאיר"; "מגור" -> reject).
-5. LOGICAL CLAUSE / SENTENCE IMMERSION (when candidate has "kind": "sentence"): "hebrew" is a logical clause or sentence extracted from contexts[c] (its trailing comma or period is already kept outside). Translate ONLY "hebrew" (do NOT translate surrounding clauses from contexts[c]!) into natural, idiomatic English calibrated to CEFR level "level", using contexts[c] only to resolve meaning/pronouns. Do NOT add a trailing comma or period if "hebrew" does not end with one. Return {"i": <i>, "verdict": "fix", "en": "<English clause or sentence>"}.
+=== MODE B: WHEN candidate.kind === "word" (SINGLE WORD / PHRASE WEAVING INSIDE HEBREW) ===
+1. DIGLOT WEAVE / COLLOCATION RULE: Judge "around" and "woven". Surrounding words stay in Hebrew! If [hebrew] is half of a bound Hebrew expression, construct-state compound (סמיכות like "מערכת יחסים"), or idiom where replacing 1 word alone breaks the phrase (e.g. "קודם [therefore]", "ב-[height] של"), return "reject".
+2. PREFIX RULE: When "prefix" is non-empty (e.g. "ב" -> shown as "ב-[en]"), that Hebrew prefix stays on screen! "en" must translate ONLY "stem", NEVER include English prepositions/articles ("in", "of", "to", "from", "the"), and if "prefix-[en]" sounds awkward, return "reject".
+3. CONTENT VOCABULARY ONLY: Never return "fix" with English function words/prepositions/articles/auxiliaries ("of", "in", "to", "for", "with", "the", "is", "are", "this", "that", "it", "so"). Return "reject" instead.
+4. PROPER NAMES (for kind="word" ONLY): Reject standalone person names, surnames, places, parties, or brands (e.g. "מאיר כהן" -> reject "מאיר"; "מגור" -> reject).
 
-Verdicts (JSON {"results":[{"i":0,"verdict":"keep"|"fix"|"reject","en"?:string}]}):
-- "keep": (word/phrase) "english" is accurate in context AND "woven" works cleanly.
-- "fix": (word/phrase) put accurate 1-3 word English content translation in "en"; OR (kind="sentence") put the full English sentence in "en".
-- "reject": anything else (when in doubt on a single word, prefer "reject" over an awkward weave!).`;
+Return JSON {"results":[{"i":0,"verdict":"keep"|"fix"|"reject","en"?:string}]} covering every candidate index "i".`;
 
 const NANO_RESPONSE_SCHEMA = {
   type: "object",
@@ -308,9 +298,10 @@ function toBatchRequest(req) {
 }
 
 function buildApiBatchPrompt(batch) {
+  const hasWordItems = batch.items.some((it) => it.kind !== "sentence");
   const payload = {
     contexts: batch.contexts,
-    name_hints: batch.nameHints || [],
+    name_hints: hasWordItems ? batch.nameHints || [] : [],
     candidates: batch.items.map((it) =>
       it.kind === "sentence"
         ? {

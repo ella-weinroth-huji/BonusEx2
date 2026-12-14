@@ -411,3 +411,8 @@ input[type="range"] {
   border-radius: 7px;
   margin-bottom: 6px;
 }
+
+.density-badges .badge,
+.density-badges .val-pill {
+  white-space: nowrap;
+}

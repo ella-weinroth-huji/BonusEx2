@@ -309,7 +309,24 @@
     ["free_speech", "freedom of expression", ["חופש הביטוי"], "B2", "צירוף", ["דמוקרטיה", "זכויות", "בית משפט"], "Protecting freedom of expression"],
     ["nevertheless", "nevertheless", ["אף על פי כן"], "C1", "צירוף", ["למרות", "המשיך", "החלטה"], "Nevertheless, the vote proceeded"],
     ["conflict_of_interest", "conflict of interest", ["ניגוד עניינים"], "C1", "צירוף", ["משפטי", "הסדר", "חשש"], "Avoiding any conflict of interest"],
-    ["manifested", "manifested", ["בא לידי ביטוי", "באה לידי ביטוי"], "C1", "צירוף", ["שינוי", "השפעה", "בשטח"], "The shift was manifested in the results"]
+    ["manifested", "manifested", ["בא לידי ביטוי", "באה לידי ביטוי"], "C1", "צירוף", ["שינוי", "השפעה", "בשטח"], "The shift was manifested in the results"],
+    ["relationship_phrase", "relationship", ["מערכת יחסים"], "B1", "צירוף", ["חדשה", "קרובה", "לבנות", "אישית"], "Building a new relationship"],
+    ["relationships_phrase", "relationships", ["מערכות יחסים"], "B1", "צירוף", ["לבנות", "אמון", "קשרים"], "Maintaining strong relationships"],
+    ["airport_phrase", "airport", ["שדה תעופה", "שדה התעופה", "נמל תעופה", "נמל התעופה"], "A2", "צירוף", ["טיסה", "מטוס", "נוסעים"], "Arriving at the airport"],
+    ["animals_phrase", "animals", ["בעלי חיים"], "A2", "צירוף", ["טבע", "הגנה", "חיות"], "Protecting wild animals"],
+    ["news_media", "media", ["כלי תקשורת", "כלי התקשורת"], "B2", "צירוף", ["דיווח", "עיתונאים", "חדשות"], "Reported across the media"],
+    ["weapons_phrase", "weapons", ["כלי נשק"], "B2", "צירוף", ["צבא", "ביטחון", "אחזקת"], "Confiscating illegal weapons"],
+    ["lawmakers_phrase", "lawmakers", ["חברי כנסת", "חברי הכנסת"], "B2", "צירוף", ["כנסת", "חוק", "הצבעה"], "Lawmakers debated the bill"],
+    ["mayor_phrase", "mayor", ["ראש העיר", "ראש עיריית"], "B1", "צירוף", ["עירייה", "תושבים", "עיר"], "Meeting with the mayor"],
+    ["capital_market", "capital market", ["שוק ההון"], "B2", "צירוף", ["השקעות", "מניות", "בורסה"], "Investing in the capital market"],
+    ["purchasing_power", "purchasing power", ["כוח קנייה", "כוח הקנייה"], "C1", "צירוף", ["שחיקה", "שכר", "מחירים"], "Erosion of purchasing power"],
+    ["standard_of_living", "standard of living", ["רמת חיים", "רמת החיים"], "B2", "צירוף", ["כלכלה", "משפחות", "לשפר"], "Raising the standard of living"],
+    ["human_rights", "human rights", ["זכויות אדם"], "B2", "צירוף", ["חופש", "חוק", "להגן"], "Protecting basic human rights"],
+    ["artificial_intelligence", "artificial intelligence", ["בינה מלאכותית"], "B1", "צירוף", ["מודל", "טכנולוגיה", "מחשב"], "Powered by artificial intelligence"],
+    ["social_media", "social media", ["רשתות חברתיות", "הרשתות החברתיות"], "B1", "צירוף", ["פוסט", "תוכן", "גולשים"], "Trending on social media"],
+    ["public_opinion", "public opinion", ["דעת קהל", "דעת הקהל"], "B2", "צירוף", ["סקר", "ציבור", "השפעה"], "Shifting public opinion"],
+    ["red_line", "red line", ["קו אדום"], "B2", "צירוף", ["גבול", "לחצות", "הזהיר"], "Crossing a dangerous red line"],
+    ["synonymous_phrase", "synonymous", ["שם נרדף"], "C1", "צירוף", ["הפך", "סמל", "מזוהה"], "Became synonymous with leadership"]
   ];
 
   const LEXICON = RAW.map(([id, en, he, level, pos, anchors, example]) => ({

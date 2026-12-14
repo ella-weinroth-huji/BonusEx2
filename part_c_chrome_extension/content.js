@@ -251,8 +251,10 @@
    * PLUS a preview of how the woven Hebrew+English phrase (`ב-[height] של`) will actually read.
    */
   function buildSlotWindow(chunk, targetSlot) {
-    let before = "";
-    let after = "";
+    let beforeHe = "";
+    let afterHe = "";
+    let beforeWoven = "";
+    let afterWoven = "";
     let seen = false;
     const root =
       targetSlot.closest("p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, figcaption, dd") ||
@@ -264,39 +266,60 @@
         return;
       }
       if (node.nodeType === Node.ELEMENT_NODE && node.classList.contains("langweave-slot")) {
-        const txt = node.dataset.he || "";
-        if (!seen) before += txt;
-        else if (after.length < 70) after += txt;
+        const heTxt = node.dataset.he || "";
+        const pre = node.dataset.prefix || "";
+        const enTxt = node.dataset.en
+          ? `${pre ? `${pre}-` : ""}${node.dataset.en}`
+          : heTxt;
+        if (!seen) {
+          beforeHe += heTxt;
+          beforeWoven += enTxt;
+        } else if (afterHe.length < 70) {
+          afterHe += heTxt;
+          afterWoven += enTxt;
+        }
         return;
       }
       if (node.nodeType === Node.TEXT_NODE) {
-        if (!seen) before += node.nodeValue || "";
-        else if (after.length < 70) after += node.nodeValue || "";
+        const txt = node.nodeValue || "";
+        if (!seen) {
+          beforeHe += txt;
+          beforeWoven += txt;
+        } else if (afterHe.length < 70) {
+          afterHe += txt;
+          afterWoven += txt;
+        }
         return;
       }
       for (let c = node.firstChild; c; c = c.nextSibling) {
         walk(c);
-        if (seen && after.length >= 70) break;
+        if (seen && afterHe.length >= 70) break;
       }
     }
     walk(root);
 
-    before = before.replace(/\s+/g, " ");
-    after = after.replace(/\s+/g, " ");
-    if (before.length > 48) {
-      const cut = before.indexOf(" ", before.length - 48);
-      before = cut !== -1 ? before.slice(cut + 1) : before.slice(-48);
+    function trimBefore(s) {
+      s = s.replace(/\s+/g, " ");
+      if (s.length > 48) {
+        const cut = s.indexOf(" ", s.length - 48);
+        return cut !== -1 ? s.slice(cut + 1) : s.slice(-48);
+      }
+      return s;
     }
-    if (after.length > 48) {
-      const cut = after.lastIndexOf(" ", 48);
-      after = cut > 12 ? after.slice(0, cut) : after.slice(0, 48);
+    function trimAfter(s) {
+      s = s.replace(/\s+/g, " ");
+      if (s.length > 48) {
+        const cut = s.lastIndexOf(" ", 48);
+        return cut > 12 ? s.slice(0, cut) : s.slice(0, 48);
+      }
+      return s;
     }
 
     const he = targetSlot.dataset.he || "";
     const en = targetSlot.dataset.en || "";
     const prefix = targetSlot.dataset.prefix || "";
-    const around = `${before}[${he}]${after}`.trim();
-    const woven = `${before}${prefix ? `${prefix}-` : ""}[${en}]${after}`.trim();
+    const around = `${trimBefore(beforeHe)}[${he}]${trimAfter(afterHe)}`.trim();
+    const woven = `${trimBefore(beforeWoven)}${prefix ? `${prefix}-` : ""}[${en}]${trimAfter(afterWoven)}`.trim();
     return { around, woven };
   }
 
@@ -341,8 +364,9 @@
     );
     if (!hasTranslatedClause) return;
 
+    const isStage4FullImmersion = (Number(currentSettings.density) || 0.16) >= 0.86;
     const block = chunk.closest("p, li, blockquote, h1, h2, h3, h4, dd, figcaption");
-    if (block && !hasVisibleHebrew(block)) {
+    if (block && (isStage4FullImmersion || !hasVisibleHebrew(block))) {
       block.classList.add("lw-block-ltr");
       chunk.classList.remove("lw-inline-ltr");
     } else if (!hasVisibleHebrew(chunk)) {
@@ -655,11 +679,14 @@
     if (!rootEl) return;
     if (rootEl.nodeType === Node.ELEMENT_NODE && isEditableOrForbidden(rootEl)) return;
 
+    const isFullImmersion = (Number(currentSettings.density) || 0.16) >= 0.86;
+    const minLen = isFullImmersion ? 2 : 7;
+
     const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         if (processedTextNodes.has(node)) return NodeFilter.FILTER_REJECT;
         const val = node.nodeValue;
-        if (!val || val.length < 7 || !/[\u0590-\u05FF]/.test(val)) {
+        if (!val || val.trim().length < minLen || !/[\u0590-\u05FF]{2}/.test(val)) {
           return NodeFilter.FILTER_REJECT;
         }
         if (isEditableOrForbidden(node)) {
