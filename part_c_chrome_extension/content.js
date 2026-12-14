@@ -429,12 +429,143 @@
     slot.parentNode.replaceChild(frag, slot);
   }
 
+  /** Inspect immediately adjacent Hebrew words (separated purely by whitespace, no punctuation). */
+  function getSlotNeighbors(slot) {
+    let prevWord = "";
+    let nextWord = "";
+
+    const prev = slot.previousSibling;
+    if (prev && prev.nodeType === Node.TEXT_NODE) {
+      const val = prev.nodeValue || "";
+      if (/^\s+$/.test(val)) {
+        const prev2 = prev.previousSibling;
+        if (
+          prev2 &&
+          prev2.nodeType === Node.ELEMENT_NODE &&
+          prev2.classList.contains("langweave-slot") &&
+          prev2.dataset.slotKind !== "sentence"
+        ) {
+          prevWord = prev2.dataset.he || "";
+        }
+      } else {
+        const m = val.match(/([\u0590-\u05FF"״׳'-]{2,})\s+$/);
+        if (m) prevWord = m[1];
+      }
+    }
+
+    const next = slot.nextSibling;
+    if (next && next.nodeType === Node.TEXT_NODE) {
+      const val = next.nodeValue || "";
+      if (/^\s+$/.test(val)) {
+        const next2 = next.nextSibling;
+        if (
+          next2 &&
+          next2.nodeType === Node.ELEMENT_NODE &&
+          next2.classList.contains("langweave-slot") &&
+          next2.dataset.slotKind !== "sentence"
+        ) {
+          nextWord = next2.dataset.he || "";
+        }
+      } else {
+        const m = val.match(/^\s+([\u0590-\u05FF"״׳'-]{2,})/);
+        if (m) nextWord = m[1];
+      }
+    }
+
+    return { prevWord, nextWord };
+  }
+
+  /**
+   * Merge an adjacent Hebrew word ("prev" or "next") into `slot` when Gemini expands
+   * a single-word match into a 2-word phrase/construct-state compound (e.g. "[חדר] + כושר" -> "gym").
+   */
+  function absorbNeighborIntoSlot(slot, span) {
+    const chip = slot.querySelector("bdi.langweave-word");
+    const heSpan = slot.querySelector("span.lw-he-part");
+    if (!chip || !heSpan) return false;
+
+    if (span === "next") {
+      const next = slot.nextSibling;
+      if (!next || next.nodeType !== Node.TEXT_NODE) return false;
+      const val = next.nodeValue || "";
+      if (/^\s+$/.test(val)) {
+        const nextSlot = next.nextSibling;
+        if (
+          !nextSlot ||
+          nextSlot.nodeType !== Node.ELEMENT_NODE ||
+          !nextSlot.classList.contains("langweave-slot") ||
+          nextSlot.dataset.absorbed === "true"
+        ) {
+          return false;
+        }
+        const absorbedHe = nextSlot.dataset.he || "";
+        nextSlot.dataset.absorbed = "true";
+        next.remove();
+        nextSlot.remove();
+        const fullHe = `${slot.dataset.he} ${absorbedHe}`.trim();
+        slot.dataset.he = fullHe;
+        heSpan.textContent = fullHe;
+        chip.dataset.originalHebrew = fullHe;
+        chip.dataset.pos = "צירוף";
+        return true;
+      }
+      const m = val.match(/^(\s+)([\u0590-\u05FF"״׳'-]{2,})([\s\S]*)$/);
+      if (!m) return false;
+      next.nodeValue = m[3];
+      const fullHe = `${slot.dataset.he} ${m[2]}`.trim();
+      slot.dataset.he = fullHe;
+      heSpan.textContent = fullHe;
+      chip.dataset.originalHebrew = fullHe;
+      chip.dataset.pos = "צירוף";
+      return true;
+    }
+
+    if (span === "prev") {
+      const prev = slot.previousSibling;
+      if (!prev || prev.nodeType !== Node.TEXT_NODE) return false;
+      const val = prev.nodeValue || "";
+      let absorbedHe = "";
+      if (/^\s+$/.test(val)) {
+        const prevSlot = prev.previousSibling;
+        if (
+          !prevSlot ||
+          prevSlot.nodeType !== Node.ELEMENT_NODE ||
+          !prevSlot.classList.contains("langweave-slot") ||
+          prevSlot.dataset.absorbed === "true"
+        ) {
+          return false;
+        }
+        absorbedHe = prevSlot.dataset.he || "";
+        prevSlot.dataset.absorbed = "true";
+        prev.remove();
+        prevSlot.remove();
+      } else {
+        const m = val.match(/^([\s\S]*?)([\u0590-\u05FF"״׳'-]{2,})(\s+)$/);
+        if (!m) return false;
+        absorbedHe = m[2];
+        prev.nodeValue = m[1];
+      }
+      // Drop internal prefix span (e.g. "ה-" on second word of construct phrase like "בית החולים")
+      for (const preSpan of slot.querySelectorAll("span.lw-en-part")) {
+        preSpan.remove();
+      }
+      const fullHe = `${absorbedHe} ${slot.dataset.he}`.trim();
+      slot.dataset.he = fullHe;
+      heSpan.textContent = fullHe;
+      chip.dataset.originalHebrew = fullHe;
+      chip.dataset.pos = "צירוף";
+      return true;
+    }
+
+    return false;
+  }
+
   function applyReviewResults(slots, results, provider, chunksToRefresh) {
     isApplyingDomChanges = true;
     try {
       for (const r of results) {
         const slot = slots[r.i];
-        if (!slot) continue;
+        if (!slot || slot.dataset.absorbed === "true" || !slot.isConnected) continue;
         const chip = slot.querySelector("bdi.langweave-word");
         const isSentence = slot.dataset.slotKind === "sentence";
         if (isSentence && r.fallbackWeave) {
@@ -445,6 +576,13 @@
           slot.classList.add("lw-rejected");
           setSlotState(slot, true);
         } else {
+          if (!isSentence && (r.span === "prev" || r.span === "next")) {
+            if (!absorbNeighborIntoSlot(slot, r.span)) {
+              slot.classList.add("lw-rejected");
+              setSlotState(slot, true);
+              continue;
+            }
+          }
           if ((r.verdict === "fix" || isSentence) && r.en && chip) {
             chip.textContent = r.en;
             chip.dataset.english = r.en;
@@ -563,6 +701,7 @@
           const i = batchSlots.length;
           const isSentence = slot.dataset.slotKind === "sentence";
           const win = isSentence ? { around: "", woven: "" } : buildSlotWindow(nextChunk, slot);
+          const neighbors = isSentence ? { prevWord: "", nextWord: "" } : getSlotNeighbors(slot);
           batchSlots.push(slot);
           items.push({
             i,
@@ -575,6 +714,8 @@
             en: slot.dataset.en || "",
             around: win.around,
             woven: win.woven,
+            prevWord: neighbors.prevWord,
+            nextWord: neighbors.nextWord,
             possibleName: slot.dataset.nameSuspect === "true"
           });
         }
@@ -761,7 +902,8 @@
             ...currentSettings,
             blockNameSuspects: !aiActive,
             allowSentenceImmersion: isCloudApi,
-            compensateAiRejections: isCloudApi
+            compensateAiRejections: isCloudApi,
+            allowPhraseExpansion: isCloudApi
           },
           wordCache,
           pageWordCounts,

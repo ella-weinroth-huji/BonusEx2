@@ -302,20 +302,20 @@
     const diff = wIdx - tIdx;
 
     if (diff > 1) {
-      // At extreme density (>= 75%), allow occasional i+2 if context is very strong
-      return density >= 0.75 && diff === 2 && contextScore >= 0.65 ? 0.48 : -1;
+      return density >= 0.25 && diff === 2 && contextScore >= 0.50 ? 0.54 : -1;
     }
     if (diff === 1) {
-      return contextScore >= 0.48 ? 0.76 : -1;      // Krashen (i+1) stretch
+      return contextScore >= 0.40 ? 0.78 : -1;      // Krashen (i+1) stretch
     }
-    if (diff === 0) return 1.00;                    // Exact chosen CEFR level
-    if (diff === -1) return 0.84;                   // Adjacent lower level
-    if (diff === -2) return 0.52;                   // 2 levels below
+    if (diff === 0) return 1.00;                    // Exact chosen CEFR level (always picked first!)
+    if (diff === -1) return 0.86;                   // Adjacent lower level
+    if (diff === -2) return 0.64;                   // 2 levels below
 
-    // 3+ levels below: blocked at low density, cumulatively unlocked above 22% density!
-    if (density > 0.22) {
-      const unlock = Math.min(1, (density - 0.22) / 0.45);
-      return 0.28 + 0.46 * unlock;
+    // 3+ levels below: blocked at low density (<=15%), unlocked above 15% so 25%-45% density
+    // can fill remaining slots with everyday vocabulary after all target-level words are picked!
+    if (density > 0.15) {
+      const unlock = Math.min(1, (density - 0.15) / 0.30);
+      return 0.44 + 0.34 * unlock;
     }
     return -1;
   }
@@ -437,7 +437,10 @@
       }
 
       const single = matchSingleHebrewToken(firstClean);
-      if (single && !isPartOfFixedCollocation(normalizedHebrewWords, wIdx, single)) {
+      if (
+        single &&
+        (settings.allowPhraseExpansion || !isPartOfFixedCollocation(normalizedHebrewWords, wIdx, single))
+      ) {
         candidates.push({
           entry: single.entry,
           prefix: single.prefix,
@@ -473,10 +476,10 @@
 
     const wCtx = Math.max(0, Math.min(1, Number(settings.contextWeight)));
     const dynamicPageCap = Math.max(
-      MAX_PER_PAGE_NORMAL,
-      Math.round(MAX_PER_PAGE_NORMAL + wordDensity * 14)
+      MAX_PER_PAGE_NORMAL + 1,
+      Math.round(MAX_PER_PAGE_NORMAL + wordDensity * 32)
     );
-    const minThresholdBase = wordDensity >= 0.35 ? 0.30 : 0.40;
+    const minThresholdBase = wordDensity >= 0.22 ? 0.24 : 0.36;
     const scoredCandidates = [];
 
     for (let c = 0; c < candidates.length; c++) {
@@ -523,10 +526,10 @@
       }
 
       if (seenOnPage > 0 && !isCachedForPractice) {
-        const repPenalty = wordDensity >= 0.35 ? 0.10 : 0.26;
-        totalScore -= repPenalty * seenOnPage;
+        const repPenalty = wordDensity >= 0.24 ? 0.06 : 0.15;
+        totalScore -= Math.min(0.22, repPenalty * seenOnPage);
       } else if (seenOnPage > 0 && isCachedForPractice) {
-        totalScore -= 0.08 * seenOnPage;
+        totalScore -= Math.min(0.16, 0.06 * seenOnPage);
       }
 
       const minThreshold = isCachedForPractice ? 0.25 : minThresholdBase;
@@ -779,7 +782,7 @@
 
     if (!canImmerseSentences) {
       const compensated = settings.compensateAiRejections
-        ? Math.min(1.0, density * 1.18)
+        ? Math.min(0.58, density * 1.28)
         : density;
       return planWordWeaveSpan(text, settings, wordCache, pageCounts, pageBudgetInput, compensated);
     }

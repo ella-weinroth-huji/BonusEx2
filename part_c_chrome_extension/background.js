@@ -30,12 +30,18 @@ const API_SYSTEM_PROMPT = `You power a bilingual Hebrew->English reading extensi
 - Do NOT add a trailing comma or period if "hebrew" does not end with one.
 
 === MODE B: WHEN candidate.kind === "word" (SINGLE WORD / PHRASE WEAVING INSIDE HEBREW) ===
-1. DIGLOT WEAVE / COLLOCATION RULE: Judge "around" and "woven". Surrounding words stay in Hebrew! If [hebrew] is half of a bound Hebrew expression, construct-state compound (סמיכות like "מערכת יחסים"), or idiom where replacing 1 word alone breaks the phrase (e.g. "קודם [therefore]", "ב-[height] של"), return "reject".
+0. PHRASE EXPANSION (preferred over reject!): Each word candidate also has "prev_word" and "next_word" (the adjacent Hebrew words on screen, or ""). If [hebrew] forms a bound phrase / construct-state compound (סמיכות) / collocation / idiom together with ONE adjacent word, return {"i":<i>,"verdict":"fix","span":"prev" or "next","en":"<English for the WHOLE 2-word phrase, 1-4 words>"}. The adjacent word will be merged into the replacement, so the reader sees ONE clean English phrase.
+   - prev_word "קודם" + hebrew "לכן" -> {"verdict":"fix","span":"prev","en":"earlier"}
+   - hebrew "בגובה" + next_word "של" -> {"verdict":"fix","span":"next","en":"amounting to"}
+   - hebrew "מערכת" + next_word "יחסים" -> {"verdict":"fix","span":"next","en":"relationship"}
+   - prev_word "מערכת" + hebrew "יחסים" -> {"verdict":"fix","span":"prev","en":"relationship"}
+   Use "reject" only if the phrase needs MORE than one adjacent word, or the result would still be awkward.
+1. DIGLOT WEAVE & PREFER "fix" OVER "reject": Judge "around" and "woven". Whenever [hebrew] is a real content word (noun, verb, adjective, adverb) whose dictionary guess "english" had the wrong sense/tense for this sentence (e.g. "אולם" in "אולם העצרת" -> fix to "hall" instead of "however"; "דאגה" -> fix to "concern"; "האחרונים" in "בימים האחרונים" -> fix to "recent"), DO NOT reject — return {"verdict":"fix","en":"<accurate English>"}! Reserve "reject" ONLY for proper names or pure grammatical particles.
 2. PREFIX RULE: When "prefix" is non-empty (e.g. "ב" -> shown as "ב-[en]"), that Hebrew prefix stays on screen! "en" must translate ONLY "stem", NEVER include English prepositions/articles ("in", "of", "to", "from", "the"), and if "prefix-[en]" sounds awkward, return "reject".
 3. CONTENT VOCABULARY ONLY: Never return "fix" with English function words/prepositions/articles/auxiliaries ("of", "in", "to", "for", "with", "the", "is", "are", "this", "that", "it", "so"). Return "reject" instead.
 4. PROPER NAMES (for kind="word" ONLY): Reject standalone person names, surnames, places, parties, or brands (e.g. "מאיר כהן" -> reject "מאיר"; "מגור" -> reject).
 
-Return JSON {"results":[{"i":0,"verdict":"keep"|"fix"|"reject","en"?:string}]} covering every candidate index "i".`;
+Return JSON {"results":[{"i":0,"verdict":"keep"|"fix"|"reject","span"?:"self"|"prev"|"next","en"?:string}]} covering every candidate index "i".`;
 
 const NANO_RESPONSE_SCHEMA = {
   type: "object",
@@ -47,6 +53,7 @@ const NANO_RESPONSE_SCHEMA = {
         properties: {
           i: { type: "integer" },
           verdict: { type: "string", enum: ["keep", "fix", "reject"] },
+          span: { type: "string", enum: ["self", "prev", "next"] },
           en: { type: "string" }
         },
         required: ["i", "verdict"]
@@ -66,6 +73,7 @@ const GEMINI_API_SCHEMA = {
         properties: {
           i: { type: "INTEGER" },
           verdict: { type: "STRING", enum: ["keep", "fix", "reject"] },
+          span: { type: "STRING", enum: ["self", "prev", "next"] },
           en: { type: "STRING" }
         },
         required: ["i", "verdict"]
@@ -321,6 +329,8 @@ function buildApiBatchPrompt(batch) {
             english: it.en,
             around: it.around || "",
             woven: it.woven || "",
+            prev_word: it.prevWord || "",
+            next_word: it.nextWord || "",
             possible_name: Boolean(it.possibleName)
           }
     )
@@ -393,6 +403,23 @@ function normalizeResults(request, parsed, fallbackKeepRegular = false) {
     }
 
     if (verdict === "fix") {
+      // v3.3: dynamic phrase expansion — merge with ONE adjacent Hebrew word
+      const span = r.span === "prev" || r.span === "next" ? r.span : "self";
+      const neighbor = span === "prev" ? item.prevWord : span === "next" ? item.nextWord : "";
+      if (span !== "self") {
+        const okPhrase =
+          neighbor &&
+          en &&
+          /^[A-Za-z][A-Za-z '\-]{0,60}$/.test(en) &&
+          en.split(/\s+/).length <= 5 &&
+          !ENGLISH_FUNCTION_WORDS.has(en.toLowerCase());
+        if (okPhrase) {
+          byIdx.set(r.i, { i: r.i, verdict: "fix", span, en });
+        } else {
+          byIdx.set(r.i, { i: r.i, verdict: "reject" });
+        }
+        continue;
+      }
       // Strip duplicate leading "the " when Hebrew "ה-" prefix is already rendered before the slot
       if (prefix.endsWith("ה") && /^the\s+/i.test(en)) {
         en = en.replace(/^the\s+/i, "").trim();
@@ -597,10 +624,10 @@ async function reviewBatch(rawRequest) {
     const ctxText = batch.contexts[it.c || 0] || "";
     const kind = it.kind || "word";
     const posKey = kind === "sentence" ? it.he : it.around || ctxText;
-    const key = `${provider}|${kind}|${it.level || ""}|${posKey}|${it.prefix || ""}|${it.he}|${it.en}`;
+    const key = `${provider}|${kind}|${it.level || ""}|${posKey}|${it.prefix || ""}|${it.prevWord || ""}|${it.he}|${it.nextWord || ""}|${it.en}`;
     const hit = cacheGet(key);
     if (hit) {
-      finalByIdx.set(it.i, { i: it.i, verdict: hit.verdict, en: hit.en });
+      finalByIdx.set(it.i, { i: it.i, verdict: hit.verdict, span: hit.span, en: hit.en });
     } else {
       let compactC = usedCtxMap.get(it.c || 0);
       if (compactC === undefined) {
@@ -681,7 +708,7 @@ async function reviewBatch(rawRequest) {
     const item = uncachedItems[k];
     const res = freshResults[k] || { i: item.i, verdict: "reject" };
     if (shouldCache) {
-      cacheSet(item._cacheKey, { verdict: res.verdict, en: res.en });
+      cacheSet(item._cacheKey, { verdict: res.verdict, span: res.span, en: res.en });
     }
     finalByIdx.set(item.i, res);
   }
