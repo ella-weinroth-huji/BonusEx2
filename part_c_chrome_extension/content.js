@@ -203,14 +203,20 @@
             }
             scheduleBatchPump();
           },
-          { rootMargin: "220px 0px" }
+          { rootMargin: "1200px 0px" }
         )
       : null;
 
   function scheduleChunkReview(chunk) {
     const rect = chunk.getBoundingClientRect();
     const vh = window.innerHeight || 800;
-    if ((rect.width > 0 || rect.height > 0) && rect.bottom >= -220 && rect.top <= vh + 220) {
+    // Pre-fetch generously (1200px above & below viewport, OR any real article paragraph)
+    // so scrolling up/down NEVER leaves top/bottom article paragraphs untranslated!
+    const isCoreArticle = Boolean(chunk.closest("article, main, [role='main']"));
+    if (
+      isCoreArticle ||
+      ((rect.width > 0 || rect.height > 0) && rect.bottom >= -1200 && rect.top <= vh + 1200)
+    ) {
       reviewQueue.push(chunk);
       scheduleBatchPump();
       return;
@@ -643,17 +649,20 @@
     const vh = window.innerHeight || 800;
     const inView = rect.bottom > 0 && rect.top < vh ? 0 : 10000;
     const isArticleBlock = chunk.closest("p, article, blockquote, li, h1, h2, h3") ? 0 : 3000;
-    // Sort strictly top-to-bottom within the viewport so the paragraph at eye level renders first!
-    const yOrder = Math.max(0, Math.min(2500, Math.round(rect.top)));
+    // Sort top-to-bottom within viewport, and closest-to-viewport when offscreen
+    const yOrder =
+      inView === 0
+        ? Math.max(0, Math.min(2500, Math.round(rect.top)))
+        : Math.max(0, Math.min(2900, Math.round(Math.abs(rect.top))));
     return inView + isArticleBlock + yOrder;
   }
 
   function pumpReviewQueue() {
     const isApi = aiProvider === "gemini-api";
-    // Fast parallel micro-batches (12 items x 3 concurrent) -> first visible paragraph renders in ~0.5s!
-    const maxConcurrency = isApi ? 3 : 1;
-    const maxItemsPerBatch = isApi ? 12 : 999;
-    const maxChunksPerBatch = isApi ? 6 : 1;
+    // Fast parallel batches (24 items x 4 concurrent): visible viewport finishes in 1 parallel wave (~0.4s)!
+    const maxConcurrency = isApi ? 4 : 1;
+    const maxItemsPerBatch = isApi ? 24 : 999;
+    const maxChunksPerBatch = isApi ? 10 : 1;
     const timeoutMs = isApi ? 20000 : 15000;
     const gen = renderGeneration;
 

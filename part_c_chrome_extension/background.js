@@ -33,15 +33,18 @@ const API_SYSTEM_PROMPT = `You power a bilingual Hebrew->English reading extensi
 - Translate ONLY the exact span in "hebrew" (use contexts[c] only to resolve meaning/pronouns) and do NOT add trailing comma/period if "hebrew" does not end with one.
 
 === MODE B: WHEN candidate.kind === "word" (SINGLE WORD / PHRASE WEAVING INSIDE HEBREW) ===
-0. MANDATORY "span" RULE (NEVER translate a 2-word phrase with span="self"!):
-   - If you set "span": "self", BOTH "prev_word" AND "next_word" STAY VISIBLE IN HEBREW on screen!
-   - Therefore, whenever your English translation covers [prev_word + hebrew] OR [hebrew + next_word] (idioms, phrasal expressions, comparatives, construct-state סמיכות), you MUST set "span": "prev" or "span": "next" so the neighbor Hebrew word is absorbed!
-   - Examples of BUGS to avoid:
-     * prev_word "להפנות" + hebrew "עורף" -> MUST be {"verdict":"fix","span":"prev","en":"turn his back"} (NEVER span:"self", which leaves "להפנות turn his back"!)
-     * prev_word "יותר" + hebrew "טוב" -> MUST be {"verdict":"fix","span":"prev","en":"better"} (NEVER span:"self", which leaves "יותר better"!)
-     * prev_word "אנחת" + hebrew "רווחה" -> MUST be {"verdict":"fix","span":"prev","en":"sigh of relief"} (NEVER "אנחת relief"!)
-     * hebrew "מערכת" + next_word "יחסים" -> {"verdict":"fix","span":"next","en":"relationship"}
-     * prev_word "עומד" + hebrew "להפסיד" -> {"verdict":"fix","span":"self","en":"to lose"} (keep "to" for Hebrew infinitive ל-!)
+0. PHRASE EXPANSION WITH EXACT "absorb_word" (NEVER guess direction — copy the exact adjacent word!):
+   - Each word candidate provides "prev_word" (the Hebrew word BEFORE [hebrew]) and "next_word" (the Hebrew word AFTER [hebrew]).
+   - If you omit "absorb_word" (or set "absorb_word": ""), BOTH "prev_word" AND "next_word" STAY VISIBLE IN HEBREW on screen!
+   - Whenever your English translation covers a 2-word phrase ([prev_word + hebrew] OR [hebrew + next_word]), you MUST set "absorb_word" to the EXACT Hebrew string of that ONE neighbor word (copied verbatim from EITHER "prev_word" OR "next_word") so it is merged cleanly!
+   - NEVER absorb a preposition/conjunction like "לאחר", "לפני", "תחת", "מול", "בקרב" unless your English translation ALSO includes it (e.g. for "לאחר" + [שיחת] + "הברכה": absorb_word MUST be "הברכה" -> "congratulatory call", NEVER "לאחר"!).
+   - Examples:
+     * prev_word "להפנות", hebrew "עורף" -> {"verdict":"fix","absorb_word":"להפנות","en":"turn his back"}
+     * prev_word "יותר", hebrew "טוב" -> {"verdict":"fix","absorb_word":"יותר","en":"better"}
+     * prev_word "אנחת", hebrew "רווחה" -> {"verdict":"fix","absorb_word":"אנחת","en":"sigh of relief"}
+     * prev_word "לאחר", hebrew "שיחת", next_word "הברכה" -> {"verdict":"fix","absorb_word":"הברכה","en":"congratulatory call"}
+     * hebrew "מערכת", next_word "יחסים" -> {"verdict":"fix","absorb_word":"יחסים","en":"relationship"}
+     * prev_word "עומד", hebrew "להפסיד" -> {"verdict":"fix","absorb_word":"","en":"to lose"}
 1. STRICT HOMONYM & SENSE CHECK — NEVER RETURN "keep" ON WRONG SENSE/PART-OF-SPEECH!
    - Hebrew unvocalized words are often homographs! Check how [hebrew] actually functions in contexts[c]:
      * "אולם" before a noun ("את אולם העצרת") = "hall" (noun) -> MUST "fix" to "hall", NEVER "keep" "however"!
@@ -51,13 +54,13 @@ const API_SYSTEM_PROMPT = `You power a bilingual Hebrew->English reading extensi
      * "החל" before infinitive ("החל לנאום") = "began" (past verb), NEVER "keep" "starting"!
      * "צורך" after ה- ("הדגשת הצורך") = "need" (noun), NEVER "keep" "necessary" (adjective)!
      * "הודעות" ("לפרסם הודעות") = "statements" / "announcements" (plural!), NEVER singular "message"!
-     * "דף" + "חלק" ("דף חלק" = clean slate) -> {"verdict":"fix","span":"prev","en":"clean slate"}, NEVER "דף part"!
+     * "דף" + "חלק" ("דף חלק" = clean slate) -> {"verdict":"fix","absorb_word":"דף","en":"clean slate"}, NEVER "דף part"!
    - Whenever "english" has the wrong sense, wrong part of speech (adj vs noun), or wrong number/tense (singular vs plural, -ing vs past), return "fix" with the exact contextual English word (or "reject" if it's a grammatical particle/copula) and set "lvl" ("A1".."C2")!
 2. PREFIX RULE: When "prefix" is non-empty (e.g. "ב" -> shown as "ב-[en]"), that Hebrew prefix stays on screen! "en" must translate ONLY "stem", without English prepositions/articles ("in", "of", "to", "from", "the").
 3. CONTENT VOCABULARY ONLY: Never return "fix" with bare English function words ("of", "in", "to", "for", "with", "the", "is", "are", "this", "that", "it", "so").
 4. PROPER NAMES (for kind="word" ONLY): Reject standalone person/place/org names (e.g. "מאיר כהן" -> reject "מאיר").
 
-Return JSON {"results":[{"i":0,"verdict":"keep"|"fix"|"reject","span":"self"|"prev"|"next","lvl"?:"A1".."C2","en"?:string}]} covering every candidate index "i".`;
+Return JSON {"results":[{"i":0,"verdict":"keep"|"fix"|"reject","absorb_word"?:string,"lvl"?:"A1".."C2","en"?:string}]} covering every candidate index "i".`;
 
 const NANO_RESPONSE_SCHEMA = {
   type: "object",
@@ -89,6 +92,7 @@ const GEMINI_API_SCHEMA = {
         properties: {
           i: { type: "INTEGER" },
           verdict: { type: "STRING", enum: ["keep", "fix", "reject"] },
+          absorb_word: { type: "STRING" },
           span: { type: "STRING" },
           lvl: { type: "STRING" },
           en: { type: "STRING" }
@@ -183,9 +187,12 @@ function scoreGeminiModel(m) {
     score += 320;
   }
 
-  // Strongly prefer stable GA releases over preview/experimental builds
-  if (id.includes("exp")) score -= 260;
-  else if (id.includes("preview")) score -= 140;
+  // Strongly prefer fast non-thinking Flash-Lite models (e.g. gemini-2.5-flash-lite ~0.35s) over slow
+  // preview/experimental Gemini 3.x builds (which spend 2-4s on internal thought tokens per call!).
+  if (id.includes("2.5-flash-lite") && !id.includes("preview")) score += 260;
+  else if (id.includes("2.0-flash-lite") && !id.includes("preview")) score += 190;
+  if (id.includes("exp")) score -= 320;
+  else if (id.includes("preview")) score -= 240;
   if (/-\d{3,}$/.test(id) || /-\d{2}-\d{2,4}$/.test(id)) score -= 5;
 
   return score;
@@ -202,6 +209,7 @@ async function resolveGeminiModels(apiKey, forceRefresh = false) {
     });
     if (
       cached &&
+      cached.v === 2 &&
       Array.isArray(cached.models) &&
       cached.models.length > 0 &&
       Date.now() - (cached.ts || 0) < 12 * 3600 * 1000
@@ -258,7 +266,7 @@ async function resolveGeminiModels(apiKey, forceRefresh = false) {
     }
     if (chrome.storage && chrome.storage.local) {
       chrome.storage.local.set({
-        lwCachedModels: { models: rankedApiModels, active: activeApiModel, ts: Date.now() }
+        lwCachedModels: { v: 2, models: rankedApiModels, active: activeApiModel, ts: Date.now() }
       });
     }
     return rankedApiModels;
@@ -377,7 +385,7 @@ function buildApiBatchPrompt(batch) {
           }
     )
   };
-  return `Return JSON {"results":[{"i":number,"verdict":"keep"|"fix"|"reject","span"?:"self"|"prev"|"next","lvl"?:"A1".."C2","en"?:string}]} for all candidates:\n${JSON.stringify(payload)}`;
+  return `Return JSON {"results":[{"i":number,"verdict":"keep"|"fix"|"reject","absorb_word"?:string,"lvl"?:"A1".."C2","en"?:string}]} for all candidates:\n${JSON.stringify(payload)}`;
 }
 
 function buildNanoSinglePrompt(batch) {
@@ -475,6 +483,22 @@ function parseModelJson(raw) {
 
 const VALID_CEFR = new Set(["A1", "A2", "B1", "B2", "C1", "C2"]);
 
+const HEBREW_PREPOSITION_WORDS = new Map([
+  ["לאחר", /^(after|following)\b/i],
+  ["אחרי", /^(after|following)\b/i],
+  ["לפני", /^(before|prior)\b/i],
+  ["תחת", /^under\b/i],
+  ["מול", /^(against|versus|facing|opposite|before)\b/i],
+  ["בקרב", /^among\b/i],
+  ["עבור", /^for\b/i],
+  ["למען", /^for\b/i],
+  ["לגבי", /^(regarding|about|concerning)\b/i],
+  ["בנוגע", /^(regarding|about|concerning)\b/i],
+  ["לפי", /^according\b/i],
+  ["בגלל", /^(because|due)\b/i],
+  ["למרות", /^(despite|although)\b/i]
+]);
+
 function normalizeResults(request, parsed, fallbackKeepRegular = false) {
   const items = (request && request.items) || [];
   const itemByIdx = new Map(items.map((it) => [it.i, it]));
@@ -502,7 +526,23 @@ function normalizeResults(request, parsed, fallbackKeepRegular = false) {
     }
 
     if (verdict === "fix") {
-      let span = r.span === "prev" || r.span === "next" ? r.span : "self";
+      const absorbWord = typeof r.absorb_word === "string" ? r.absorb_word.trim() : "";
+      let span = "self";
+      if (absorbWord) {
+        if (absorbWord === item.prevWord && absorbWord !== item.nextWord) {
+          span = "prev";
+        } else if (absorbWord === item.nextWord && absorbWord !== item.prevWord) {
+          span = "next";
+        } else if (absorbWord === item.prevWord) {
+          span = "prev";
+        } else {
+          // Model tried to absorb a word that is NOT immediately adjacent -> unsafe, reject!
+          byIdx.set(r.i, { i: r.i, verdict: "reject" });
+          continue;
+        }
+      } else if (r.span === "prev" || r.span === "next") {
+        span = r.span;
+      }
 
       // Deterministic guard 1: "יותר" + English comparative ("better", "faster", "more ...") MUST absorb "יותר"!
       if (
@@ -513,8 +553,20 @@ function normalizeResults(request, parsed, fallbackKeepRegular = false) {
         span = "prev";
       }
 
-      // Deterministic guard 2: a 1-word Hebrew token cannot become a 3+ word English idiom ("turn his back")
-      // with span="self" (that means the model translated prev_word+hebrew without setting span="prev"|"next")!
+      // Deterministic guard 2: NEVER swallow a standalone Hebrew preposition ("לאחר", "לפני", "תחת", "בקרב"...)
+      // unless the English phrase actually translates that preposition ("after ...", "under ...")!
+      // If the model slipped and picked `prev` ("לאחר") instead of `next` ("הברכה") on `"לאחר שיחת הברכה"` -> `"congratulatory call"`,
+      // block absorbing `"לאחר"` (and if `nextWord` is a content noun/adj like `"הברכה"`, redirect or reject safely)!
+      if (span === "prev" && HEBREW_PREPOSITION_WORDS.has(item.prevWord)) {
+        const prepRe = HEBREW_PREPOSITION_WORDS.get(item.prevWord);
+        if (!prepRe.test(en)) {
+          byIdx.set(r.i, { i: r.i, verdict: "reject" });
+          continue;
+        }
+      }
+
+      // Deterministic guard 3: a 1-word Hebrew token cannot become a 3+ word English idiom ("turn his back")
+      // with span="self" (that means the model translated prev_word+hebrew without setting absorb_word)!
       if (span === "self" && !(item.he || "").includes(" ") && en.split(/\s+/).length >= 3) {
         byIdx.set(r.i, { i: r.i, verdict: "reject" });
         continue;
