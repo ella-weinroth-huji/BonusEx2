@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "LangWeave — לימוד אנגלית פסיבי תוך כדי קריאה",
-  "version": "3.0.0",
-  "description": "מחליף בהדרגה מילים בעברית לאנגלית (A1–C2) לפי בהירות ההקשר, עם בדיקת הקשר מקומית ב-Gemini Nano ומניעת תרגום שמות.",
-  "minimum_chrome_version": "138",
+  "version": "3.4.0",
+  "description": "לימוד אנגלית פסיבי תוך כדי קריאה בעברית (A1–C2): שזירת מילים, צירופים ופסוקיות עם בדיקת הקשר ב-Gemini AI ו-Cache אישי.",
+  "minimum_chrome_version": "116",
   "permissions": [
     "storage",
     "activeTab"
