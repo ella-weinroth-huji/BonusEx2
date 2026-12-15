@@ -196,3 +196,56 @@ bdi.langweave-word[data-cached="true"] {
   color: #fcd34d;
   text-align: center;
 }
+
+/* ---- v2: word slots (English chip <-> original Hebrew) & Gemini Nano review states ---- */
+span.langweave-slot > .lw-he-part {
+  display: none;
+}
+
+span.langweave-slot.lw-show-he > .lw-en-part {
+  display: none;
+}
+
+span.langweave-slot.lw-show-he > .lw-he-part {
+  display: inline;
+}
+
+/* Waiting for the in-context check: a faint dotted hint, no layout shift */
+span.langweave-slot.lw-pending > bdi.langweave-word {
+  opacity: 0.72;
+  border-bottom-style: dotted;
+}
+
+#langweave-tooltip .lw-ai-note {
+  font-size: 11.5px;
+  color: #a5f3fc;
+  margin: -4px 0 8px;
+}
+
+/* ---- v3: Stage 3 & 4 clause/sentence styling (calm neutral reading highlight, NOT fake single-word A1 green!) ---- */
+span.langweave-slot:not(.lw-show-he) > bdi.langweave-word.langweave-sentence,
+span.langweave-slot:not(.lw-show-he) > bdi.langweave-word.langweave-sentence[data-level] {
+  display: inline;
+  font-weight: 500;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.14);
+  border-bottom: 1.5px solid rgba(100, 116, 139, 0.45);
+  line-height: inherit;
+}
+
+span.langweave-slot:not(.lw-show-he) > bdi.langweave-word.langweave-sentence:hover {
+  background: rgba(148, 163, 184, 0.25);
+}
+
+/* Clean LTR alignment when an entire paragraph/block has been immersed in English */
+.lw-block-ltr {
+  direction: ltr !important;
+  text-align: left !important;
+  unicode-bidi: isolate;
+}
+
+span.langweave-chunk.lw-inline-ltr {
+  direction: ltr;
+  unicode-bidi: isolate;
+}

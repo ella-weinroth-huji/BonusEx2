@@ -92,3 +92,43 @@ def test_engine_and_content_performance_and_safety_invariants():
     assert "WeakSet" in content_src
     assert "requestIdleCallback" in content_src
     assert "pendingMutationRoots" in content_src
+
+
+def test_v2_gemini_nano_review_and_name_tagging_wiring():
+    manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
+    sw = manifest["background"]["service_worker"]
+    assert (EXT_DIR / sw).is_file()
+
+    js_order = manifest["content_scripts"][0]["js"]
+    assert "names.js" in js_order
+    assert js_order.index("names.js") < js_order.index("engine.js")
+
+    names_src = (EXT_DIR / "names.js").read_text(encoding="utf-8")
+    for sym in ("FIRST_NAMES", "SURNAMES", "PERSON_TITLES", '"מאיר"', '"כהן"'):
+        assert sym in names_src
+
+    engine_src = (EXT_DIR / "engine.js").read_text(encoding="utf-8")
+    assert "detectNameSuspects" in engine_src
+    assert "blockNameSuspects" in engine_src
+    assert "nameHints" in engine_src
+    assert "evaluateAutoProgression" in engine_src
+    assert "getDiglotStage" in engine_src
+
+    bg_src = (EXT_DIR / "background.js").read_text(encoding="utf-8")
+    assert "LanguageModel" in bg_src
+    assert "responseConstraint" in bg_src
+    assert "generativelanguage.googleapis.com" in bg_src
+    assert '"lw-review"' in bg_src and '"lw-review-batch"' in bg_src
+    assert "resolveGeminiModels" in bg_src
+    assert "thinkingBudget" not in bg_src
+
+    assert "https://generativelanguage.googleapis.com/*" in manifest.get("host_permissions", [])
+
+    content_src = (EXT_DIR / "content.js").read_text(encoding="utf-8")
+    assert '"lw-review"' in content_src
+    assert "IntersectionObserver" in content_src
+    assert '"lw-pending", "lw-show-he"' in content_src
+
+    for page in ("popup.html", "demo_page.html"):
+        src = (EXT_DIR / page).read_text(encoding="utf-8")
+        assert src.index('src="names.js"') < src.index('src="engine.js"')

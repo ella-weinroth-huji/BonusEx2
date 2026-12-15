@@ -1,12 +1,19 @@
 {
   "manifest_version": 3,
   "name": "LangWeave — לימוד אנגלית פסיבי תוך כדי קריאה",
-  "version": "1.0.0",
-  "description": "מחליף בהדרגה מילים בעברית לאנגלית (A1–C2) לפי בהירות ההקשר במשפט וזיכרון אישי (Cache) של מילים שביקשת לחזק.",
+  "version": "3.4.0",
+  "description": "לימוד אנגלית פסיבי תוך כדי קריאה בעברית (A1–C2): שזירת מילים, צירופים ופסוקיות עם בדיקת הקשר ב-Gemini AI ו-Cache אישי.",
+  "minimum_chrome_version": "116",
   "permissions": [
     "storage",
     "activeTab"
   ],
+  "host_permissions": [
+    "https://generativelanguage.googleapis.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "action": {
     "default_popup": "popup.html",
     "default_title": "LangWeave — כיול למידה ו-Cache אישי",
@@ -25,7 +32,7 @@
     {
       "matches": ["<all_urls>"],
       "css": ["content.css"],
-      "js": ["corpus_15k.js", "dictionary.js", "engine.js", "content.js"],
+      "js": ["corpus_15k.js", "dictionary.js", "names.js", "engine.js", "content.js"],
       "run_at": "document_idle"
     }
   ]

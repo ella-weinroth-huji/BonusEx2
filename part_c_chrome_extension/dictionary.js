@@ -15,7 +15,15 @@
     "ממים", "למים",
     "פנים", "בפנים", "לפנים",
     "שנים", "בשנים", "לשנים",
-    "דבר", "מדבר", "לדבר", "בדבר"
+    "דבר", "מדבר", "לדבר", "בדבר",
+    "האלה", "והאלה", "מאלה", "לאלה", "כאלה", "אלה", "האלו", "אלו", // "these/those" != goddess
+    "פיו", "בפיו", "לפיו", "מפיו",                                 // "his mouth" != phew
+    "מגור", "לגור", "בגור",                                        // "from Gur / to live" != puppy
+    "לצד", "מצד", "בצד", "ולצד",                                   // "alongside / on the side of" != side
+    "נמצא", "נמצאת", "נמצאים", "נמצאות",                           // copula "is located / is in" != found
+    "במהלך", "ובמהלך",                                             // "during" != b-move
+    "ביבי", "לביבי", "מביבי", "וביבי",                             // "Bibi" (nickname) != bebe
+    "בניגוד", "ובניגוד"                                            // "contrary to / unlike" != b-end
   ]);
   BLOCKED_SURFACE_FORMS.delete("בבית");
   BLOCKED_SURFACE_FORMS.delete("בהקשר"); // "בהקשר" almost always means "in the context"!
@@ -268,7 +276,69 @@
     ["precedent", "precedent", ["תקדים"], "C2", "שם עצם", ["משפטי", "מסוכן", "היסטורי", "בית משפט"], "Setting a legal precedent"],
     ["accountability", "accountability", ["אחריותיות", "מתן דין וחשבון"], "C2", "שם עצם", ["ציבורית", "שקיפות", "ממשלה", "מנהל"], "Demanding public accountability"],
     ["discretion", "discretion", ["שיקול דעת"], "C2", "שם עצם", ["משפטי", "בלעדי", "שר", "מנהל"], "Subject to ministerial discretion"],
-    ["contingency", "contingency", ["מגירה", "חירום"], "C2", "שם עצם", ["תוכנית", "תקציב", "קרן", "תרחיש"], "Preparing a contingency plan"]
+    ["contingency", "contingency", ["מגירה", "חירום"], "C2", "שם עצם", ["תוכנית", "תקציב", "קרן", "תרחיש"], "Preparing a contingency plan"],
+
+    // ==================== Multi-Word Phrases & Collocations (A2–C1) ====================
+    ["hospital", "hospital", ["בית חולים", "בית החולים"], "A2", "צירוף", ["רופא", "חולים", "טיפול", "פצועים"], "Admitted to the hospital"],
+    ["usually", "usually", ["בדרך כלל"], "A2", "צירוף", ["תמיד", "לפעמים", "שגרה", "בוקר"], "I usually drink coffee in the morning"],
+    ["occasionally", "occasionally", ["מדי פעם"], "B1", "צירוף", ["לפעמים", "קורה", "נפגשים"], "We meet occasionally after work"],
+    ["united_states", "United States", ["ארצות הברית"], "A2", "צירוף", ["נשיא", "וושינגטון", "אמריקה", "ישראל"], "Flying to the United States"],
+    ["white_house", "White House", ["הבית הלבן"], "B1", "צירוף", ["נשיא", "וושינגטון", "ממשל", "פגישה"], "Talks at the White House"],
+    ["prime_minister", "Prime Minister", ["ראש הממשלה"], "B1", "צירוף", ["ממשלה", "שר", "כנסת", "לשכת"], "Meeting with the Prime Minister"],
+    ["court_of_law", "court", ["בית משפט", "בית המשפט"], "B1", "צירוף", ["שופט", "דיון", "תביעה", "פסק"], "Appearing before the court"],
+    ["earlier_phrase", "earlier", ["קודם לכן"], "B1", "צירוף", ["שעות", "ימים", "הודיע", "לפני"], "A few hours earlier"],
+    ["afterwards", "afterwards", ["לאחר מכן", "אחרי כן"], "B1", "צירוף", ["מיד", "בהמשך", "אחר"], "Shortly afterwards"],
+    ["beforehand", "beforehand", ["לפני כן"], "B2", "צירוף", ["מראש", "הכנה", "ידע"], "Everything was arranged beforehand"],
+    ["in_order_to", "in order to", ["על מנת"], "B1", "צירוף", ["כדי", "מטרה", "להשיג"], "Working together in order to succeed"],
+    ["as_a_result", "as a result", ["כתוצאה מכך"], "B1", "צירוף", ["לכן", "השפעה", "שינוי"], "Prices dropped as a result"],
+    ["on_the_other_hand", "on the other hand", ["מצד שני", "מנגד"], "B1", "צירוף", ["אבל", "לעומת", "אחד"], "On the other hand, costs are lower"],
+    ["in_addition", "in addition", ["בנוסף לכך"], "B1", "צירוף", ["גם", "נוסף", "יתר"], "In addition, new data emerged"],
+    ["anyway_phrase", "anyway", ["בכל זאת"], "B1", "צירוף", ["למרות", "עדיין", "החליט"], "They decided to continue anyway"],
+    ["frequently", "frequently", ["לעיתים קרובות", "לעתים קרובות"], "B1", "צירוף", ["הרבה", "תדיר", "קורה"], "This issue arises frequently"],
+    ["cooperation", "cooperation", ["שיתוף פעולה"], "B1", "צירוף", ["משותף", "צוות", "הסכם", "ביטחוני"], "Close regional cooperation"],
+    ["ultimately", "ultimately", ["בסופו של דבר"], "B2", "צירוף", ["לבסוף", "תוצאה", "החלטה"], "Ultimately, the plan succeeded"],
+    ["however_phrase", "however", ["עם זאת", "יחד עם זאת"], "B2", "צירוף", ["אולם", "למרות", "אבל"], "However, key questions remain"],
+    ["furthermore", "furthermore", ["כמו כן", "יתר על כן"], "B2", "צירוף", ["נוסף", "גם", "דוח"], "Furthermore, the committee noted"],
+    ["undoubtedly", "undoubtedly", ["ללא ספק", "בלי ספק"], "B2", "צירוף", ["ברור", "בטוח", "חשוב"], "Undoubtedly a major step"],
+    ["despite_that", "despite that", ["למרות זאת"], "B2", "צירוף", ["קושי", "המשיך", "התנגדות"], "Despite that, talks continued"],
+    ["amounting_to", "amounting to", ["בגובה של"], "B2", "צירוף", ["סכום", "שקלים", "מס", "מיליון", "החזר"], "A tax refund amounting to thousands"],
+    ["defense_minister", "Defense Minister", ["שר הביטחון"], "B2", "צירוף", ["צבא", "ממשלה", "ביטחון"], "Briefing by the Defense Minister"],
+    ["finance_minister", "Finance Minister", ["שר האוצר"], "B2", "צירוף", ["תקציב", "מס", "כלכלה"], "Proposal by the Finance Minister"],
+    ["expert_opinion", "opinion", ["חוות דעת"], "B2", "צירוף", ["משפטית", "מומחה", "יועץ"], "Submitting a legal opinion"],
+    ["perspective", "perspective", ["נקודת מבט"], "B2", "צירוף", ["שונה", "רחבה", "זווית"], "From a broader perspective"],
+    ["satisfaction", "satisfaction", ["שביעות רצון"], "B2", "צירוף", ["לקוחות", "סקר", "גבוהה"], "High customer satisfaction"],
+    ["workforce", "workforce", ["כוח אדם"], "B2", "צירוף", ["מחסור", "עובדים", "גיוס"], "Expanding the skilled workforce"],
+    ["agenda", "agenda", ["סדר יום", "סדר היום"], "B2", "צירוף", ["ציבורי", "דיון", "נושאים"], "At the top of the public agenda"],
+    ["ceasefire", "ceasefire", ["הפסקת אש"], "B2", "צירוף", ["הסכם", "גבול", "שיחות", "מלחמה"], "Negotiating a temporary ceasefire"],
+    ["cost_of_living", "cost of living", ["יוקר המחיה"], "B2", "צירוף", ["מחירים", "כלכלה", "משפחות", "עליית"], "Tackling the rising cost of living"],
+    ["free_speech", "freedom of expression", ["חופש הביטוי"], "B2", "צירוף", ["דמוקרטיה", "זכויות", "בית משפט"], "Protecting freedom of expression"],
+    ["nevertheless", "nevertheless", ["אף על פי כן"], "C1", "צירוף", ["למרות", "המשיך", "החלטה"], "Nevertheless, the vote proceeded"],
+    ["conflict_of_interest", "conflict of interest", ["ניגוד עניינים"], "C1", "צירוף", ["משפטי", "הסדר", "חשש"], "Avoiding any conflict of interest"],
+    ["manifested", "manifested", ["בא לידי ביטוי", "באה לידי ביטוי"], "C1", "צירוף", ["שינוי", "השפעה", "בשטח"], "The shift was manifested in the results"],
+    ["relationship_phrase", "relationship", ["מערכת יחסים"], "B1", "צירוף", ["חדשה", "קרובה", "לבנות", "אישית"], "Building a new relationship"],
+    ["relationships_phrase", "relationships", ["מערכות יחסים"], "B1", "צירוף", ["לבנות", "אמון", "קשרים"], "Maintaining strong relationships"],
+    ["airport_phrase", "airport", ["שדה תעופה", "שדה התעופה", "נמל תעופה", "נמל התעופה"], "A2", "צירוף", ["טיסה", "מטוס", "נוסעים"], "Arriving at the airport"],
+    ["animals_phrase", "animals", ["בעלי חיים"], "A2", "צירוף", ["טבע", "הגנה", "חיות"], "Protecting wild animals"],
+    ["news_media", "media", ["כלי תקשורת", "כלי התקשורת"], "B2", "צירוף", ["דיווח", "עיתונאים", "חדשות"], "Reported across the media"],
+    ["weapons_phrase", "weapons", ["כלי נשק"], "B2", "צירוף", ["צבא", "ביטחון", "אחזקת"], "Confiscating illegal weapons"],
+    ["lawmakers_phrase", "lawmakers", ["חברי כנסת", "חברי הכנסת"], "B2", "צירוף", ["כנסת", "חוק", "הצבעה"], "Lawmakers debated the bill"],
+    ["mayor_phrase", "mayor", ["ראש העיר", "ראש עיריית"], "B1", "צירוף", ["עירייה", "תושבים", "עיר"], "Meeting with the mayor"],
+    ["capital_market", "capital market", ["שוק ההון"], "B2", "צירוף", ["השקעות", "מניות", "בורסה"], "Investing in the capital market"],
+    ["purchasing_power", "purchasing power", ["כוח קנייה", "כוח הקנייה"], "C1", "צירוף", ["שחיקה", "שכר", "מחירים"], "Erosion of purchasing power"],
+    ["standard_of_living", "standard of living", ["רמת חיים", "רמת החיים"], "B2", "צירוף", ["כלכלה", "משפחות", "לשפר"], "Raising the standard of living"],
+    ["human_rights", "human rights", ["זכויות אדם"], "B2", "צירוף", ["חופש", "חוק", "להגן"], "Protecting basic human rights"],
+    ["artificial_intelligence", "artificial intelligence", ["בינה מלאכותית"], "B1", "צירוף", ["מודל", "טכנולוגיה", "מחשב"], "Powered by artificial intelligence"],
+    ["social_media", "social media", ["רשתות חברתיות", "הרשתות החברתיות"], "B1", "צירוף", ["פוסט", "תוכן", "גולשים"], "Trending on social media"],
+    ["public_opinion", "public opinion", ["דעת קהל", "דעת הקהל"], "B2", "צירוף", ["סקר", "ציבור", "השפעה"], "Shifting public opinion"],
+    ["red_line", "red line", ["קו אדום"], "B2", "צירוף", ["גבול", "לחצות", "הזהיר"], "Crossing a dangerous red line"],
+    ["synonymous_phrase", "synonymous", ["שם נרדף"], "C1", "צירוף", ["הפך", "סמל", "מזוהה"], "Became synonymous with leadership"],
+    ["sigh_of_relief", "sigh of relief", ["אנחת רווחה"], "B2", "צירוף", ["עוררה", "שחרר", "הקלה"], "Breathed a sigh of relief"],
+    ["clean_slate", "clean slate", ["דף חלק"], "B2", "צירוף", ["התחלה", "חדש", "לפתוח"], "Starting with a clean slate"],
+    ["turn_back_phrase", "turn his back", ["להפנות עורף", "הפנה עורף"], "B2", "צירוף", ["נטש", "בעל ברית", "סירב"], "Refused to turn his back on an ally"],
+    ["during_phrase", "during", ["במהלך"], "A2", "תואר הפועל", ["תקופה", "שבוע", "קמפיין", "פגישה", "שיחה"], "During the election campaign"],
+    ["alongside_phrase", "alongside", ["לצד"], "B1", "תואר הפועל", ["עבד", "יחד", "שיתוף", "מלחמה"], "Working alongside international partners"],
+    ["last_week_phrase", "last week", ["בשבוע שעבר", "שבוע שעבר"], "A1", "צירוף", ["פגישה", "שיחה", "יום", "הודיע"], "We spoke for the first time last week"],
+    ["contrary_to_phrase", "unlike", ["בניגוד"], "B1", "תואר הפועל", ["לעומת", "אחרים", "עמדה", "לדעת"], "Unlike his close advisors"]
   ];
 
   const LEXICON = RAW.map(([id, en, he, level, pos, anchors, example]) => ({
