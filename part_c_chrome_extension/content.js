@@ -406,11 +406,11 @@
         density: Math.min(Number(currentSettings.density) || 0.16, 0.42),
         allowSentenceImmersion: false,
         blockNameSuspects: true,
-        compensateAiRejections: false
+        compensateAiRejections: true
       },
       wordCache,
-      pageWordCounts,
-      pageBudget
+      new Map(),
+      null
     );
     if (!fbPlan || fbPlan.replacedCount === 0) {
       setSlotState(slot, true);
@@ -789,16 +789,15 @@
           const errStr = (res && res.error) || "";
           if (errStr.startsWith("model-")) {
             aiActive = false;
-          } else if (consecutiveAiFailures >= 2) {
-            // Temporary 25s cooldown on cloud outage (503) so scrolling works immediately via dictionary,
-            // then automatically retries cloud AI once the outage clears!
+          } else if (consecutiveAiFailures >= 4) {
+            // Only enter a brief 12s cooldown if 4 consecutive batches fail completely across all backup models!
             aiActive = false;
             setTimeout(() => {
               if (currentSettings.aiReview && isExtensionAlive()) {
                 aiActive = true;
                 consecutiveAiFailures = 0;
               }
-            }, 25000);
+            }, 12000);
           }
         }
         pumpReviewQueue();
@@ -1432,6 +1431,9 @@
       let shouldRerender = false;
       if (changes.settings) {
         currentSettings = { ...DEFAULT_SETTINGS, ...(changes.settings.newValue || {}) };
+        if (currentSettings.aiReview) {
+          consecutiveAiFailures = 0;
+        }
         shouldRerender = true;
       }
       if (changes.wordCache) {

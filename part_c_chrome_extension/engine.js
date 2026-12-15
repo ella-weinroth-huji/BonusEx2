@@ -812,7 +812,7 @@
     const wordCache = wordCacheInput || {};
     const pageCounts = pageCountsInput || new Map();
     const density = Math.max(0.04, Math.min(1.0, Number(settings.density) || 0.16));
-    const sentenceStart = levelIndex(settings.targetLevel) <= 1 ? 0.58 : 0.45;
+    const sentenceStart = levelIndex(settings.targetLevel) <= 1 ? 0.48 : 0.45;
     const canImmerseSentences = Boolean(settings.allowSentenceImmersion) && density > sentenceStart;
     const minTextLen = canImmerseSentences && density >= 0.86 ? 2 : 6;
 
@@ -829,8 +829,10 @@
 
     // Stage 3: split >10-word sentences into logical clauses (by commas AND Hebrew conjunctions).
     // Stage 4 (86%..100%): translate even 1-2 word inline spans, and at >=95% keep sentences up to 20 words cohesive!
+    // Responsive curve: at 75% density, ~70% of clauses are immersed as full English clauses!
+    const rawLinear = (density - sentenceStart) / (0.96 - sentenceStart);
     const sentenceShare =
-      density >= 0.96 ? 1.0 : Math.min(1.0, (density - sentenceStart) / (0.97 - sentenceStart));
+      density >= 0.96 ? 1.0 : Math.min(1.0, Math.pow(Math.max(0, rawLinear), 0.78));
     const minClauseWords = density >= 0.86 ? 1 : 4;
     const maxWordsBeforeSplit = density >= 0.95 ? 20 : 10;
 

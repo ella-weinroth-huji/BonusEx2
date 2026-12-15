@@ -33,18 +33,19 @@ const API_SYSTEM_PROMPT = `You power a bilingual Hebrew->English reading extensi
 - Translate ONLY the exact span in "hebrew" (use contexts[c] only to resolve meaning/pronouns) and do NOT add trailing comma/period if "hebrew" does not end with one.
 
 === MODE B: WHEN candidate.kind === "word" (SINGLE WORD / PHRASE WEAVING INSIDE HEBREW) ===
-0. PHRASE EXPANSION WITH EXACT "absorb_word" (NEVER guess direction — copy the exact adjacent word!):
-   - Each word candidate provides "prev_word" (the Hebrew word BEFORE [hebrew]) and "next_word" (the Hebrew word AFTER [hebrew]).
-   - If you omit "absorb_word" (or set "absorb_word": ""), BOTH "prev_word" AND "next_word" STAY VISIBLE IN HEBREW on screen!
-   - Whenever your English translation covers a 2-word phrase ([prev_word + hebrew] OR [hebrew + next_word]), you MUST set "absorb_word" to the EXACT Hebrew string of that ONE neighbor word (copied verbatim from EITHER "prev_word" OR "next_word") so it is merged cleanly!
-   - NEVER absorb a preposition/conjunction like "לאחר", "לפני", "תחת", "מול", "בקרב" unless your English translation ALSO includes it (e.g. for "לאחר" + [שיחת] + "הברכה": absorb_word MUST be "הברכה" -> "congratulatory call", NEVER "לאחר"!).
-   - Examples:
-     * prev_word "להפנות", hebrew "עורף" -> {"verdict":"fix","absorb_word":"להפנות","en":"turn his back"}
-     * prev_word "יותר", hebrew "טוב" -> {"verdict":"fix","absorb_word":"יותר","en":"better"}
-     * prev_word "אנחת", hebrew "רווחה" -> {"verdict":"fix","absorb_word":"אנחת","en":"sigh of relief"}
-     * prev_word "לאחר", hebrew "שיחת", next_word "הברכה" -> {"verdict":"fix","absorb_word":"הברכה","en":"congratulatory call"}
-     * hebrew "מערכת", next_word "יחסים" -> {"verdict":"fix","absorb_word":"יחסים","en":"relationship"}
-     * prev_word "עומד", hebrew "להפסיד" -> {"verdict":"fix","absorb_word":"","en":"to lose"}
+0. CRITICAL TARGET FOCUS — "target_hebrew" IS THE ONLY WORD BEING REPLACED!
+   - In "around", ONLY the bracketed word **[target_hebrew]** is replaced on screen (any surrounding words outside [brackets] STAY VISIBLE IN HEBREW unless you explicitly absorb ONE neighbor via "absorb_word")!
+   - NEVER translate a neighboring word instead of "target_hebrew"! (BUG examples to NEVER commit:
+     * around "התרחש ... [קרע] מר" -> "target_hebrew" is "קרע" ("rift"), NOT "מר" ("bitter")! Returning "bitter" produces "bitter מר"!
+     * around "ב-[שבוע] שעבר" -> "target_hebrew" is "שבוע" ("week"), NOT "שעבר" ("past/last")! Either absorb "שעבר" -> {"verdict":"fix","absorb_word":"שעבר","en":"last week"} OR keep "week", NEVER return "past" which produces "ב-past שעבר"!)
+   - PHRASE EXPANSION WITH "absorb_word": "neighbors" lists up to two adjacent words {"before", "after"}. ONLY when [target_hebrew] + ONE adjacent word form a 2-word idiom / construct-state (סמיכות) / modifier phrase, set "absorb_word" to that EXACT Hebrew neighbor string and translate BOTH words together:
+     * before "להפנות" + target_hebrew "עורף" -> {"verdict":"fix","absorb_word":"להפנות","en":"turn his back"}
+     * before "יותר" + target_hebrew "טוב" -> {"verdict":"fix","absorb_word":"יותר","en":"better"}
+     * before "אנחת" + target_hebrew "רווחה" -> {"verdict":"fix","absorb_word":"אנחת","en":"sigh of relief"}
+     * target_hebrew "שיחת" + after "הברכה" -> {"verdict":"fix","absorb_word":"הברכה","en":"congratulatory call"}
+     * target_hebrew "שבוע" (prefix "ב") + after "שעבר" -> {"verdict":"fix","absorb_word":"שעבר","en":"last week"}
+     * target_hebrew "מערכת" + after "יחסים" -> {"verdict":"fix","absorb_word":"יחסים","en":"relationship"}
+   - NEVER absorb a preposition/conjunction ("לאחר", "לפני", "תחת", "מול", "בקרב") unless your English includes it.
 1. STRICT HOMONYM & SENSE CHECK — NEVER RETURN "keep" ON WRONG SENSE/PART-OF-SPEECH!
    - Hebrew unvocalized words are often homographs! Check how [hebrew] actually functions in contexts[c]:
      * "אולם" before a noun ("את אולם העצרת") = "hall" (noun) -> MUST "fix" to "hall", NEVER "keep" "however"!
@@ -187,12 +188,14 @@ function scoreGeminiModel(m) {
     score += 320;
   }
 
-  // Strongly prefer fast non-thinking Flash-Lite models (e.g. gemini-2.5-flash-lite ~0.35s) over slow
-  // preview/experimental Gemini 3.x builds (which spend 2-4s on internal thought tokens per call!).
-  if (id.includes("2.5-flash-lite") && !id.includes("preview")) score += 260;
-  else if (id.includes("2.0-flash-lite") && !id.includes("preview")) score += 190;
+  // Balance speed & reasoning accuracy:
+  //   - Stable GA `gemini-2.5-flash-lite` (~0.35s, non-thinking, sharp instruction following) is #1 if available.
+  //   - Stable GA `gemini-2.5-flash` (~0.6s, high accuracy on Hebrew homographs & clauses) beats old 2.0-flash-lite!
+  //   - Preview/experimental Gemini 3.x thinking models stay as healthy backups behind GA 2.5 models.
+  if (id === "gemini-2.5-flash-lite") score += 260;
+  else if (id === "gemini-2.5-flash") score += 420;
   if (id.includes("exp")) score -= 320;
-  else if (id.includes("preview")) score -= 240;
+  else if (id.includes("preview")) score -= 180;
   if (/-\d{3,}$/.test(id) || /-\d{2}-\d{2,4}$/.test(id)) score -= 5;
 
   return score;
@@ -209,7 +212,7 @@ async function resolveGeminiModels(apiKey, forceRefresh = false) {
     });
     if (
       cached &&
-      cached.v === 2 &&
+      cached.v === 3 &&
       Array.isArray(cached.models) &&
       cached.models.length > 0 &&
       Date.now() - (cached.ts || 0) < 12 * 3600 * 1000
@@ -266,7 +269,7 @@ async function resolveGeminiModels(apiKey, forceRefresh = false) {
     }
     if (chrome.storage && chrome.storage.local) {
       chrome.storage.local.set({
-        lwCachedModels: { v: 2, models: rankedApiModels, active: activeApiModel, ts: Date.now() }
+        lwCachedModels: { v: 3, models: rankedApiModels, active: activeApiModel, ts: Date.now() }
       });
     }
     return rankedApiModels;
@@ -373,14 +376,16 @@ function buildApiBatchPrompt(batch) {
             i: it.i,
             c: it.c || 0,
             kind: "word",
-            hebrew: it.he,
+            target_hebrew: it.he,
             prefix: it.prefix || "",
             stem: it.stem || it.he,
-            english: it.en,
+            dict_english: it.en,
             around: it.around || "",
             woven: it.woven || "",
-            prev_word: it.prevWord || "",
-            next_word: it.nextWord || "",
+            neighbors:
+              it.prevWord || it.nextWord
+                ? { before: it.prevWord || "", after: it.nextWord || "" }
+                : undefined,
             possible_name: Boolean(it.possibleName)
           }
     )
@@ -483,6 +488,35 @@ function parseModelJson(raw) {
 
 const VALID_CEFR = new Set(["A1", "A2", "B1", "B2", "C1", "C2"]);
 
+const COMMON_NEIGHBOR_GLOSSES = new Map([
+  ["שעבר", new Set(["past", "last", "previous", "ago"])],
+  ["הבא", new Set(["next", "upcoming", "following"])],
+  ["הבאה", new Set(["next", "upcoming", "following"])],
+  ["הקודם", new Set(["previous", "former", "prior"])],
+  ["הקודמת", new Set(["previous", "former", "prior"])],
+  ["מר", new Set(["bitter", "mr"])],
+  ["מרה", new Set(["bitter"])],
+  ["טוב", new Set(["good", "well"])],
+  ["טובה", new Set(["good", "well"])],
+  ["רע", new Set(["bad", "evil", "poor"])],
+  ["גדול", new Set(["big", "large", "great", "major"])],
+  ["גדולה", new Set(["big", "large", "great", "major"])],
+  ["קטן", new Set(["small", "little", "minor"])],
+  ["חדש", new Set(["new"])],
+  ["חדשה", new Set(["new"])],
+  ["ישן", new Set(["old"])],
+  ["נוסף", new Set(["additional", "another", "extra"])],
+  ["נוספת", new Set(["additional", "another", "extra"])],
+  ["רב", new Set(["many", "much", "great"])],
+  ["רבים", new Set(["many", "numerous"])],
+  ["רבות", new Set(["many", "numerous"])],
+  ["בכיר", new Set(["senior", "top"])],
+  ["בכירים", new Set(["senior", "top"])],
+  ["האחרון", new Set(["last", "recent", "final"])],
+  ["האחרונה", new Set(["last", "recent", "final"])],
+  ["האחרונים", new Set(["recent", "last"])]
+]);
+
 const HEBREW_PREPOSITION_WORDS = new Map([
   ["לאחר", /^(after|following)\b/i],
   ["אחרי", /^(after|following)\b/i],
@@ -565,11 +599,24 @@ function normalizeResults(request, parsed, fallbackKeepRegular = false) {
         }
       }
 
-      // Deterministic guard 3: a 1-word Hebrew token cannot become a 3+ word English idiom ("turn his back")
+      // Deterministic guard 3a: a 1-word Hebrew token cannot become a 3+ word English idiom ("turn his back")
       // with span="self" (that means the model translated prev_word+hebrew without setting absorb_word)!
       if (span === "self" && !(item.he || "").includes(" ") && en.split(/\s+/).length >= 3) {
         byIdx.set(r.i, { i: r.i, verdict: "reject" });
         continue;
+      }
+
+      // Deterministic guard 3b: block neighbor-translation leaks when `span === "self"`!
+      // e.g. "[קרע] מר" -> model returned "bitter" (meaning "מר", leaving "bitter מר"!),
+      // or "ב-[שבוע] שעבר" -> model returned "past" (meaning "שעבר", leaving "ב-past שעבר"!).
+      if (span === "self") {
+        const enLow = en.toLowerCase();
+        const nextGloss = item.nextWord && item.nextWord !== item.he ? COMMON_NEIGHBOR_GLOSSES.get(item.nextWord) : null;
+        const prevGloss = item.prevWord && item.prevWord !== item.he ? COMMON_NEIGHBOR_GLOSSES.get(item.prevWord) : null;
+        if ((nextGloss && nextGloss.has(enLow)) || (prevGloss && prevGloss.has(enLow))) {
+          byIdx.set(r.i, { i: r.i, verdict: "reject" });
+          continue;
+        }
       }
 
       const neighbor = span === "prev" ? item.prevWord : span === "next" ? item.nextWord : "";
@@ -773,7 +820,17 @@ async function reviewWithGeminiApi(batch, apiKey, forceRediscover = false) {
           continue; // step down to simpler configMode ("json" -> "plain"), then fail over to next model!
         }
         if (st === 404) {
-          break; // model not found -> try next model
+          // Model retired or unavailable for this key -> permanently evict from `rankedApiModels` so subsequent batches never waste 404 calls on it!
+          rankedApiModels = rankedApiModels.filter((m) => m !== modelName);
+          if (activeApiModel === modelName) {
+            activeApiModel = rankedApiModels[0] || "";
+          }
+          if (chrome.storage && chrome.storage.local && rankedApiModels.length > 0) {
+            chrome.storage.local.set({
+              lwCachedModels: { v: 3, models: rankedApiModels, active: activeApiModel, ts: Date.now() }
+            });
+          }
+          break; // try next model
         }
         // Network error or auth error (401/403): stop trying other cloud models
         throw err;

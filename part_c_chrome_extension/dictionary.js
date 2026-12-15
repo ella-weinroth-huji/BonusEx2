@@ -22,7 +22,8 @@
     "לצד", "מצד", "בצד", "ולצד",                                   // "alongside / on the side of" != side
     "נמצא", "נמצאת", "נמצאים", "נמצאות",                           // copula "is located / is in" != found
     "במהלך", "ובמהלך",                                             // "during" != b-move
-    "ביבי", "לביבי", "מביבי", "וביבי"                              // "Bibi" (nickname) != bebe
+    "ביבי", "לביבי", "מביבי", "וביבי",                             // "Bibi" (nickname) != bebe
+    "בניגוד", "ובניגוד"                                            // "contrary to / unlike" != b-end
   ]);
   BLOCKED_SURFACE_FORMS.delete("בבית");
   BLOCKED_SURFACE_FORMS.delete("בהקשר"); // "בהקשר" almost always means "in the context"!
@@ -335,7 +336,9 @@
     ["clean_slate", "clean slate", ["דף חלק"], "B2", "צירוף", ["התחלה", "חדש", "לפתוח"], "Starting with a clean slate"],
     ["turn_back_phrase", "turn his back", ["להפנות עורף", "הפנה עורף"], "B2", "צירוף", ["נטש", "בעל ברית", "סירב"], "Refused to turn his back on an ally"],
     ["during_phrase", "during", ["במהלך"], "A2", "תואר הפועל", ["תקופה", "שבוע", "קמפיין", "פגישה", "שיחה"], "During the election campaign"],
-    ["alongside_phrase", "alongside", ["לצד"], "B1", "תואר הפועל", ["עבד", "יחד", "שיתוף", "מלחמה"], "Working alongside international partners"]
+    ["alongside_phrase", "alongside", ["לצד"], "B1", "תואר הפועל", ["עבד", "יחד", "שיתוף", "מלחמה"], "Working alongside international partners"],
+    ["last_week_phrase", "last week", ["בשבוע שעבר", "שבוע שעבר"], "A1", "צירוף", ["פגישה", "שיחה", "יום", "הודיע"], "We spoke for the first time last week"],
+    ["contrary_to_phrase", "unlike", ["בניגוד"], "B1", "תואר הפועל", ["לעומת", "אחרים", "עמדה", "לדעת"], "Unlike his close advisors"]
   ];
 
   const LEXICON = RAW.map(([id, en, he, level, pos, anchors, example]) => ({
