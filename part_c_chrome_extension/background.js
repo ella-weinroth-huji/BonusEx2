@@ -1,7 +1,7 @@
 /**
  * LangWeave v2.4 — Background service worker:
  *   - Cloud mode (Gemini API key): auto-discovers live Flash-Lite / Flash models from `/v1beta/models`,
- *     avoids deprecated `thinkingBudget: 0` (which triggers HTTP 400 INVALID_ARGUMENT on Gemini 3.x+),
+ *     omits deprecated Gemini 2.x thinking-config flags (which trigger HTTP 400 INVALID_ARGUMENT on Gemini 3.x+),
  *     and automatically falls back across generationConfig modes & candidate models on 400/404.
  *   - Local mode (Gemini Nano): lightweight single-sentence prompt for fast on-device review.
  */
