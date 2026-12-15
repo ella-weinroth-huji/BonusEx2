@@ -95,4 +95,4 @@ pytest -q
 ---
 
 ## 6. קישור לסרטון ההצגה (YouTube)
-* **YouTube Video:** `[להדביק כאן את הקישור לסרטון הציבורי ב-YouTube לפני ההגשה]`
+* **YouTube Video:** https://youtu.be/BMemBEPk32U
