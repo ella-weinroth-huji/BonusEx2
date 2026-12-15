@@ -333,7 +333,7 @@
 
   function setSlotState(slot, showHebrew) {
     slot.classList.toggle("lw-show-he", showHebrew);
-    slot.classList.remove("lw-pending");
+    slot.classList.remove("lw-pending", "lw-inflight");
   }
 
   /** Check whether `root` still has any VISIBLE Hebrew characters (ignoring hidden .lw-he-part / .lw-en-part). */
@@ -652,7 +652,7 @@
     const maxConcurrency = isApi ? 3 : 1;
     const maxItemsPerBatch = isApi ? 12 : 999;
     const maxChunksPerBatch = isApi ? 6 : 1;
-    const timeoutMs = isApi ? 10000 : 15000;
+    const timeoutMs = isApi ? 20000 : 15000;
     const gen = renderGeneration;
 
     if (reviewQueue.length > 1) {
@@ -690,19 +690,31 @@
           continue;
         }
         const data = chunkReviewData.get(nextChunk);
-        const slots = Array.from(nextChunk.querySelectorAll("span.langweave-slot.lw-pending"));
-        if (!data || slots.length === 0) {
+        const allPendingSlots = Array.from(
+          nextChunk.querySelectorAll("span.langweave-slot.lw-pending:not(.lw-inflight)")
+        );
+        if (!data || allPendingSlots.length === 0) {
           reviewQueue.shift();
           continue;
         }
-        const chunkWeight = slots.reduce(
-          (acc, s) => acc + (s.dataset.slotKind === "sentence" ? 4 : 1),
-          0
-        );
-        if (batchSlots.length > 0 && batchWeight + chunkWeight > maxItemsPerBatch) {
+        // Slice large paragraphs across concurrent micro-batches so one paragraph with 5+ clauses never sends 20+ weight in 1 call!
+        const slots = [];
+        let chunkWeight = 0;
+        for (let sIdx = 0; sIdx < allPendingSlots.length; sIdx++) {
+          const s = allPendingSlots[sIdx];
+          const w = s.dataset.slotKind === "sentence" ? 3 : 1;
+          if ((batchSlots.length > 0 || slots.length > 0) && batchWeight + chunkWeight + w > maxItemsPerBatch) {
+            break;
+          }
+          slots.push(s);
+          chunkWeight += w;
+        }
+        if (slots.length === 0) {
           break;
         }
-        reviewQueue.shift();
+        if (slots.length === allPendingSlots.length) {
+          reviewQueue.shift();
+        }
         batchChunks.push(nextChunk);
         batchWeight += chunkWeight;
 
@@ -716,6 +728,7 @@
         for (const h of data.nameHints || []) hintSet.add(h);
 
         for (const slot of slots) {
+          slot.classList.add("lw-inflight");
           const i = batchSlots.length;
           const isSentence = slot.dataset.slotKind === "sentence";
           const win = isSentence ? { around: "", woven: "" } : buildSlotWindow(nextChunk, slot);

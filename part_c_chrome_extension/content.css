@@ -223,8 +223,8 @@ span.langweave-slot.lw-pending > bdi.langweave-word {
 }
 
 /* ---- v3: Stage 3 & 4 clause/sentence styling (calm neutral reading highlight, NOT fake single-word A1 green!) ---- */
-bdi.langweave-word.langweave-sentence,
-bdi.langweave-word.langweave-sentence[data-level] {
+span.langweave-slot:not(.lw-show-he) > bdi.langweave-word.langweave-sentence,
+span.langweave-slot:not(.lw-show-he) > bdi.langweave-word.langweave-sentence[data-level] {
   display: inline;
   font-weight: 500;
   padding: 1px 4px;
@@ -234,7 +234,7 @@ bdi.langweave-word.langweave-sentence[data-level] {
   line-height: inherit;
 }
 
-bdi.langweave-word.langweave-sentence:hover {
+span.langweave-slot:not(.lw-show-he) > bdi.langweave-word.langweave-sentence:hover {
   background: rgba(148, 163, 184, 0.25);
 }
 
