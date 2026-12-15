@@ -396,14 +396,69 @@ const ENGLISH_FUNCTION_WORDS = new Set([
   "or", "and", "but", "if", "so", "than", "then", "there", "here", "who", "whom", "whose", "which", "what", "not", "no", "yes"
 ]);
 
+function salvagePartialResultsJson(raw) {
+  // Recover every complete `{"i": ...}` object inside `"results": [...]` even if the response was truncated at maxOutputTokens!
+  const resultsStart = raw.indexOf('"results"');
+  const scanFrom = resultsStart !== -1 ? resultsStart : 0;
+  const salvaged = [];
+  let i = raw.indexOf("{", scanFrom);
+  while (i !== -1 && salvaged.length < 64) {
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    let end = -1;
+    for (let j = i; j < raw.length; j++) {
+      const ch = raw[j];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === '"') inStr = false;
+      } else {
+        if (ch === '"') inStr = true;
+        else if (ch === "{") depth++;
+        else if (ch === "}") {
+          depth--;
+          if (depth === 0) {
+            end = j;
+            break;
+          }
+        }
+      }
+    }
+    if (end === -1) break;
+    const candidate = raw.slice(i, end + 1);
+    if (candidate.includes('"i"') && candidate.includes('"verdict"')) {
+      try {
+        const obj = JSON.parse(candidate);
+        if (obj && typeof obj.i === "number" && typeof obj.verdict === "string") {
+          salvaged.push(obj);
+        }
+      } catch (_) {}
+    }
+    i = raw.indexOf("{", end + 1);
+  }
+  if (salvaged.length > 0) {
+    return { results: salvaged };
+  }
+  return null;
+}
+
 function parseModelJson(raw) {
   const trimmed = (raw || "").trim();
   try {
     return JSON.parse(trimmed);
   } catch (_) {
     const match = trimmed.match(/\{[\s\S]*\}/);
-    if (match) return JSON.parse(match[0]);
-    throw new Error("gemini-invalid-json");
+    if (match) {
+      try {
+        return JSON.parse(match[0]);
+      } catch (_) {}
+    }
+    const salvaged = salvagePartialResultsJson(trimmed);
+    if (salvaged) return salvaged;
+    const err = new Error("gemini-invalid-json");
+    err.isMalformedJson = true;
+    throw err;
   }
 }
 
@@ -497,12 +552,16 @@ function normalizeResults(request, parsed, fallbackKeepRegular = false) {
 }
 
 function buildRequestBody(batch, mode) {
+  // Tight output token cap: prevents 150KB runaway JSON generation loops (which take 10s+ and truncate mid-array!),
+  // while leaving plenty of room for 12 word items or 4 full sentence translations.
+  const maxOutputTokens = Math.min(2048, Math.max(512, (batch.items ? batch.items.length : 8) * 160));
   if (mode === "schema") {
     return {
       systemInstruction: { parts: [{ text: API_SYSTEM_PROMPT }] },
       contents: [{ role: "user", parts: [{ text: buildApiBatchPrompt(batch) }] }],
       generationConfig: {
         temperature: 0.1,
+        maxOutputTokens,
         responseMimeType: "application/json",
         responseSchema: GEMINI_API_SCHEMA
       }
@@ -514,6 +573,7 @@ function buildRequestBody(batch, mode) {
       contents: [{ role: "user", parts: [{ text: buildApiBatchPrompt(batch) }] }],
       generationConfig: {
         temperature: 0.1,
+        maxOutputTokens,
         responseMimeType: "application/json"
       }
     };
@@ -526,7 +586,7 @@ function buildRequestBody(batch, mode) {
         parts: [{ text: `${API_SYSTEM_PROMPT}\n\n${buildApiBatchPrompt(batch)}` }]
       }
     ],
-    generationConfig: { temperature: 0.1 }
+    generationConfig: { temperature: 0.1, maxOutputTokens }
   };
 }
 
@@ -547,7 +607,14 @@ async function callGeminiSingleAttempt(batch, apiKey, modelName, mode) {
     throw err;
   }
 
-  const data = await resp.json();
+  let data;
+  try {
+    data = await resp.json();
+  } catch (jsonErr) {
+    const err = new Error(`[${modelName.replace(/^models\//, "")}] truncated-http-json: ${jsonErr.message}`);
+    err.isMalformedJson = true;
+    throw err;
+  }
   const parts =
     (data &&
       data.candidates &&
@@ -622,8 +689,8 @@ async function reviewWithGeminiApi(batch, apiKey, forceRediscover = false) {
             break;
           }
         }
-        if (st === 400) {
-          continue; // step down to simpler configMode ("json" -> "plain"), then next model
+        if (st === 400 || (err && err.isMalformedJson) || (err && err.message === "gemini-api-empty")) {
+          continue; // step down to simpler configMode ("json" -> "plain"), then fail over to next model!
         }
         if (st === 404) {
           break; // model not found -> try next model
