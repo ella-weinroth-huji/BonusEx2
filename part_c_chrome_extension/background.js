@@ -79,11 +79,11 @@ const GEMINI_API_SCHEMA = {
         properties: {
           i: { type: "INTEGER" },
           verdict: { type: "STRING", enum: ["keep", "fix", "reject"] },
-          span: { type: "STRING", enum: ["self", "prev", "next"] },
-          lvl: { type: "STRING", enum: ["A1", "A2", "B1", "B2", "C1", "C2"] },
+          span: { type: "STRING" },
+          lvl: { type: "STRING" },
           en: { type: "STRING" }
         },
-        required: ["i", "verdict", "span"]
+        required: ["i", "verdict"]
       }
     }
   },
@@ -340,7 +340,7 @@ function toBatchRequest(req) {
 function buildApiBatchPrompt(batch) {
   const hasWordItems = batch.items.some((it) => it.kind !== "sentence");
   const payload = {
-    contexts: batch.contexts.map((c) => (c && c.length > 420 ? c.slice(0, 420) : c)),
+    contexts: batch.contexts.map((c) => (c && c.length > 520 ? c.slice(0, 520) : c)),
     name_hints: hasWordItems ? batch.nameHints || [] : [],
     candidates: batch.items.map((it) =>
       it.kind === "sentence"
@@ -359,6 +359,7 @@ function buildApiBatchPrompt(batch) {
             prefix: it.prefix || "",
             stem: it.stem || it.he,
             english: it.en,
+            around: it.around || "",
             woven: it.woven || "",
             prev_word: it.prevWord || "",
             next_word: it.nextWord || "",
@@ -366,7 +367,7 @@ function buildApiBatchPrompt(batch) {
           }
     )
   };
-  return `Return JSON {"results":[{"i":number,"verdict":"keep"|"fix"|"reject","span":"self"|"prev"|"next","lvl"?:"A1".."C2","en"?:string}]}:\n${JSON.stringify(payload)}`;
+  return `Return JSON {"results":[{"i":number,"verdict":"keep"|"fix"|"reject","span"?:"self"|"prev"|"next","lvl"?:"A1".."C2","en"?:string}]} for all candidates:\n${JSON.stringify(payload)}`;
 }
 
 function buildNanoSinglePrompt(batch) {
@@ -546,22 +547,25 @@ function normalizeResults(request, parsed, fallbackKeepRegular = false) {
   }
   return items.map((it) => {
     if (byIdx.has(it.i)) return byIdx.get(it.i);
+    if (it.kind === "sentence") {
+      return { i: it.i, verdict: "reject", fallbackWeave: true };
+    }
     const defaultVerdict = fallbackKeepRegular && !it.possibleName ? "keep" : "reject";
-    return { i: it.i, verdict: defaultVerdict };
+    return { i: it.i, verdict: defaultVerdict, missing: true };
   });
 }
 
 function buildRequestBody(batch, mode) {
-  // Tight output token cap: prevents 150KB runaway JSON generation loops (which take 10s+ and truncate mid-array!),
-  // while leaving plenty of room for 12 word items or 4 full sentence translations.
-  const maxOutputTokens = Math.min(2048, Math.max(512, (batch.items ? batch.items.length : 8) * 160));
+  // NOTE: Do NOT set a small `maxOutputTokens` (like 512) on Gemini 2.5 / 3.x!
+  // On thinking-capable Gemini models, `maxOutputTokens` includes internal `thought` tokens BEFORE the JSON starts —
+  // a 512-token cap cuts off during internal thinking, returning ONLY `{ thought: true }` -> `parseModelJson` salvage
+  // returns empty / partial -> every missing item defaults to `verdict: "reject"` while `reviewedWordsCount` still increments!
   if (mode === "schema") {
     return {
       systemInstruction: { parts: [{ text: API_SYSTEM_PROMPT }] },
       contents: [{ role: "user", parts: [{ text: buildApiBatchPrompt(batch) }] }],
       generationConfig: {
         temperature: 0.1,
-        maxOutputTokens,
         responseMimeType: "application/json",
         responseSchema: GEMINI_API_SCHEMA
       }
@@ -573,7 +577,6 @@ function buildRequestBody(batch, mode) {
       contents: [{ role: "user", parts: [{ text: buildApiBatchPrompt(batch) }] }],
       generationConfig: {
         temperature: 0.1,
-        maxOutputTokens,
         responseMimeType: "application/json"
       }
     };
@@ -586,7 +589,7 @@ function buildRequestBody(batch, mode) {
         parts: [{ text: `${API_SYSTEM_PROMPT}\n\n${buildApiBatchPrompt(batch)}` }]
       }
     ],
-    generationConfig: { temperature: 0.1, maxOutputTokens }
+    generationConfig: { temperature: 0.1 }
   };
 }
 
@@ -615,18 +618,19 @@ async function callGeminiSingleAttempt(batch, apiKey, modelName, mode) {
     err.isMalformedJson = true;
     throw err;
   }
-  const parts =
-    (data &&
-      data.candidates &&
-      data.candidates[0] &&
-      data.candidates[0].content &&
-      data.candidates[0].content.parts) ||
-    [];
-  const textPart = parts.find((p) => typeof p.text === "string" && !p.thought) || parts[0];
-  const raw = textPart && textPart.text;
+  const cand = data && data.candidates && data.candidates[0];
+  const parts = (cand && cand.content && cand.content.parts) || [];
+  // Strictly ignore internal `{ thought: true }` parts — never fall back to `parts[0]` if it's a thought!
+  const nonThoughtParts = parts.filter((p) => typeof p.text === "string" && !p.thought);
+  const raw = nonThoughtParts.map((p) => p.text).join("").trim();
 
-  if (!raw) throw new Error("gemini-api-empty");
-  return normalizeResults(batch, parseModelJson(raw), false);
+  if (!raw) {
+    const err = new Error("gemini-api-empty");
+    err.isMalformedJson = true;
+    throw err;
+  }
+  const normalized = normalizeResults(batch, parseModelJson(raw), true);
+  return normalized;
 }
 
 /**
@@ -749,7 +753,7 @@ async function reviewBatch(rawRequest) {
         usedCtxMap.set(it.c || 0, compactC);
         compactContexts.push(ctxText);
       }
-      uncachedItems.push({ ...it, c: compactC, _cacheKey: key });
+      uncachedItems.push({ ...it, i: uncachedItems.length, _origIdx: it.i, c: compactC, _cacheKey: key });
     }
   }
 
@@ -820,11 +824,12 @@ async function reviewBatch(rawRequest) {
 
   for (let k = 0; k < uncachedItems.length; k++) {
     const item = uncachedItems[k];
-    const res = freshResults[k] || { i: item.i, verdict: "reject" };
-    if (shouldCache) {
+    const res = freshResults[k] || { i: item.i, verdict: "reject", missing: true };
+    // Never poison the cache with truncated/missing items that the model never actually answered!
+    if (shouldCache && !res.missing) {
       cacheSet(item._cacheKey, { verdict: res.verdict, span: res.span, lvl: res.lvl, en: res.en });
     }
-    finalByIdx.set(item.i, res);
+    finalByIdx.set(item._origIdx, { ...res, i: item._origIdx });
   }
 
   reviewedWordsCount += uncachedItems.length;
