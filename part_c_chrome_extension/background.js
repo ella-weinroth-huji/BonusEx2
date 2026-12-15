@@ -42,7 +42,17 @@ const API_SYSTEM_PROMPT = `You power a bilingual Hebrew->English reading extensi
      * prev_word "אנחת" + hebrew "רווחה" -> MUST be {"verdict":"fix","span":"prev","en":"sigh of relief"} (NEVER "אנחת relief"!)
      * hebrew "מערכת" + next_word "יחסים" -> {"verdict":"fix","span":"next","en":"relationship"}
      * prev_word "עומד" + hebrew "להפסיד" -> {"verdict":"fix","span":"self","en":"to lose"} (keep "to" for Hebrew infinitive ל-!)
-1. PREFER "fix" OVER "reject" FOR CONTENT WORDS: Judge "woven". If [hebrew] is a real content word whose dictionary guess had the wrong sense/tense (e.g. "אולם" -> "hall"; "דאגה" -> "concern"; "האחרונים" -> "recent"), return "fix" with accurate English and set "lvl" ("A1".."C2") to the English word's true CEFR level! Reserve "reject" ONLY for proper names, pure particles, or 3+ word Hebrew idioms that cannot fit in span="prev"|"next".
+1. STRICT HOMONYM & SENSE CHECK — NEVER RETURN "keep" ON WRONG SENSE/PART-OF-SPEECH!
+   - Hebrew unvocalized words are often homographs! Check how [hebrew] actually functions in contexts[c]:
+     * "אולם" before a noun ("את אולם העצרת") = "hall" (noun) -> MUST "fix" to "hall", NEVER "keep" "however"!
+     * "נמצא" as state ("נמצא בשפל" = "is at a low") -> "reject" (or "fix" to "is"), NEVER "keep" "found"!
+     * "לצד" before a person/country ("לצד ביבי") = "alongside", NEVER "keep" "side"!
+     * "במהלך" before a noun ("במהלך קמפיין") = "during", NEVER "keep" "ב-move"!
+     * "החל" before infinitive ("החל לנאום") = "began" (past verb), NEVER "keep" "starting"!
+     * "צורך" after ה- ("הדגשת הצורך") = "need" (noun), NEVER "keep" "necessary" (adjective)!
+     * "הודעות" ("לפרסם הודעות") = "statements" / "announcements" (plural!), NEVER singular "message"!
+     * "דף" + "חלק" ("דף חלק" = clean slate) -> {"verdict":"fix","span":"prev","en":"clean slate"}, NEVER "דף part"!
+   - Whenever "english" has the wrong sense, wrong part of speech (adj vs noun), or wrong number/tense (singular vs plural, -ing vs past), return "fix" with the exact contextual English word (or "reject" if it's a grammatical particle/copula) and set "lvl" ("A1".."C2")!
 2. PREFIX RULE: When "prefix" is non-empty (e.g. "ב" -> shown as "ב-[en]"), that Hebrew prefix stays on screen! "en" must translate ONLY "stem", without English prepositions/articles ("in", "of", "to", "from", "the").
 3. CONTENT VOCABULARY ONLY: Never return "fix" with bare English function words ("of", "in", "to", "for", "with", "the", "is", "are", "this", "that", "it", "so").
 4. PROPER NAMES (for kind="word" ONLY): Reject standalone person/place/org names (e.g. "מאיר כהן" -> reject "מאיר").
@@ -629,8 +639,22 @@ async function callGeminiSingleAttempt(batch, apiKey, modelName, mode) {
     err.isMalformedJson = true;
     throw err;
   }
-  const normalized = normalizeResults(batch, parseModelJson(raw), true);
-  return normalized;
+  const parsed = parseModelJson(raw);
+  const expectedCount = (batch.items && batch.items.length) || 0;
+  const gotSet = new Set(
+    ((parsed && parsed.results) || [])
+      .map((r) => (r && typeof r.i === "number" ? r.i : -1))
+      .filter((idx) => idx >= 0 && idx < expectedCount)
+  );
+  // If the model returned fewer than 75% of requested items (e.g. truncated or dropped half the batch),
+  // treat as malformed so `reviewWithGeminiApi` retries the cleaner mode/backup model instead of faking "keep"!
+  if (expectedCount >= 2 && gotSet.size < Math.ceil(expectedCount * 0.75)) {
+    const err = new Error("gemini-incomplete-results");
+    err.isMalformedJson = true;
+    throw err;
+  }
+  // Never blindly auto-"keep" unverified cloud items (`fallbackKeepRegular = false`)!
+  return normalizeResults(batch, parsed, false);
 }
 
 /**

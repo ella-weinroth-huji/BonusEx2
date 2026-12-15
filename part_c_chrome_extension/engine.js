@@ -547,16 +547,23 @@
       }
     }
 
-    // Compute exact replacement budget (fractional carry across DOM nodes when `pageBudget` is provided)
+    // Compute exact replacement budget:
+    // For real prose blocks (>= 8 Hebrew words where totalHebWords * wordDensity >= 0.95), ALWAYS guarantee
+    // at least 1 replacement so a negative/zero fractional carry never causes an entire paragraph to be skipped!
+    const expectedHere = totalHebWords * wordDensity;
     let maxReplacements;
     if (pageBudget) {
-      const exact = totalHebWords * wordDensity + (pageBudget.wordCarry || 0);
+      const exact = expectedHere + (pageBudget.wordCarry || 0);
       maxReplacements = Math.floor(exact);
-      pageBudget.wordCarry = exact - maxReplacements;
+      if (maxReplacements === 0 && totalHebWords >= 8 && expectedHere >= 0.95) {
+        maxReplacements = 1;
+        pageBudget.wordCarry = 0;
+      } else {
+        pageBudget.wordCarry = exact - maxReplacements;
+      }
     } else {
       // Standalone single-string call (e.g. unit tests): accurate rounding with floor of 1 if >= 0.35 word expected
-      const expected = totalHebWords * wordDensity;
-      maxReplacements = expected >= 0.35 ? Math.max(1, Math.round(expected)) : 0;
+      maxReplacements = expectedHere >= 0.35 ? Math.max(1, Math.round(expectedHere)) : 0;
     }
 
     if (scoredCandidates.length === 0 || maxReplacements <= 0) {
@@ -832,6 +839,11 @@
     const hintSet = new Set();
     let totalReplaced = 0;
 
+    // At density >= 0.48, distribute clause immersion evenly per paragraph (localCarry) so entire
+    // paragraphs are NEVER skipped as 0-clause blocks; below 0.48 use pageBudgetInput across paragraphs.
+    const useLocalCarry = sentenceShare >= 0.16 && clauses.length >= 2;
+    let localCarry = 0.5; // start centered so a 2-clause paragraph at 50% immerses 1 clause and weaves 1!
+
     for (const cl of clauses) {
       const wordCount = countHebrewWords(cl.core);
       if (wordCount < minClauseWords || !cl.core) {
@@ -845,6 +857,12 @@
       let immerseThis = false;
       if (sentenceShare >= 0.99) {
         immerseThis = true;
+      } else if (useLocalCarry) {
+        localCarry += sentenceShare;
+        if (localCarry >= 1.0) {
+          immerseThis = true;
+          localCarry -= 1.0;
+        }
       } else if (pageBudgetInput) {
         const acc = (pageBudgetInput.sentenceCarry || 0) + sentenceShare;
         if (acc >= 1.0) {

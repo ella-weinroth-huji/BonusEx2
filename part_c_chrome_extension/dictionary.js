@@ -18,7 +18,11 @@
     "דבר", "מדבר", "לדבר", "בדבר",
     "האלה", "והאלה", "מאלה", "לאלה", "כאלה", "אלה", "האלו", "אלו", // "these/those" != goddess
     "פיו", "בפיו", "לפיו", "מפיו",                                 // "his mouth" != phew
-    "מגור", "לגור", "בגור"                                         // "from Gur / to live" != puppy
+    "מגור", "לגור", "בגור",                                        // "from Gur / to live" != puppy
+    "לצד", "מצד", "בצד", "ולצד",                                   // "alongside / on the side of" != side
+    "נמצא", "נמצאת", "נמצאים", "נמצאות",                           // copula "is located / is in" != found
+    "במהלך", "ובמהלך",                                             // "during" != b-move
+    "ביבי", "לביבי", "מביבי", "וביבי"                              // "Bibi" (nickname) != bebe
   ]);
   BLOCKED_SURFACE_FORMS.delete("בבית");
   BLOCKED_SURFACE_FORMS.delete("בהקשר"); // "בהקשר" almost always means "in the context"!
@@ -326,7 +330,12 @@
     ["social_media", "social media", ["רשתות חברתיות", "הרשתות החברתיות"], "B1", "צירוף", ["פוסט", "תוכן", "גולשים"], "Trending on social media"],
     ["public_opinion", "public opinion", ["דעת קהל", "דעת הקהל"], "B2", "צירוף", ["סקר", "ציבור", "השפעה"], "Shifting public opinion"],
     ["red_line", "red line", ["קו אדום"], "B2", "צירוף", ["גבול", "לחצות", "הזהיר"], "Crossing a dangerous red line"],
-    ["synonymous_phrase", "synonymous", ["שם נרדף"], "C1", "צירוף", ["הפך", "סמל", "מזוהה"], "Became synonymous with leadership"]
+    ["synonymous_phrase", "synonymous", ["שם נרדף"], "C1", "צירוף", ["הפך", "סמל", "מזוהה"], "Became synonymous with leadership"],
+    ["sigh_of_relief", "sigh of relief", ["אנחת רווחה"], "B2", "צירוף", ["עוררה", "שחרר", "הקלה"], "Breathed a sigh of relief"],
+    ["clean_slate", "clean slate", ["דף חלק"], "B2", "צירוף", ["התחלה", "חדש", "לפתוח"], "Starting with a clean slate"],
+    ["turn_back_phrase", "turn his back", ["להפנות עורף", "הפנה עורף"], "B2", "צירוף", ["נטש", "בעל ברית", "סירב"], "Refused to turn his back on an ally"],
+    ["during_phrase", "during", ["במהלך"], "A2", "תואר הפועל", ["תקופה", "שבוע", "קמפיין", "פגישה", "שיחה"], "During the election campaign"],
+    ["alongside_phrase", "alongside", ["לצד"], "B1", "תואר הפועל", ["עבד", "יחד", "שיתוף", "מלחמה"], "Working alongside international partners"]
   ];
 
   const LEXICON = RAW.map(([id, en, he, level, pos, anchors, example]) => ({

@@ -445,7 +445,7 @@
     const prev = slot.previousSibling;
     if (prev && prev.nodeType === Node.TEXT_NODE) {
       const val = prev.nodeValue || "";
-      if (/^\s+$/.test(val)) {
+      if (/^(?:\s+|\s+[–—-]\s+)$/.test(val)) {
         const prev2 = prev.previousSibling;
         if (
           prev2 &&
@@ -456,7 +456,7 @@
           prevWord = prev2.dataset.he || "";
         }
       } else {
-        const m = val.match(/([\u0590-\u05FF"״׳'-]{2,})\s+$/);
+        const m = val.match(/([\u0590-\u05FF"״׳'-]{2,})(?:\s+|\s+[–—-]\s+)$/);
         if (m) prevWord = m[1];
       }
     }
@@ -464,7 +464,7 @@
     const next = slot.nextSibling;
     if (next && next.nodeType === Node.TEXT_NODE) {
       const val = next.nodeValue || "";
-      if (/^\s+$/.test(val)) {
+      if (/^(?:\s+|\s+[–—-]\s+)$/.test(val)) {
         const next2 = next.nextSibling;
         if (
           next2 &&
@@ -475,7 +475,7 @@
           nextWord = next2.dataset.he || "";
         }
       } else {
-        const m = val.match(/^\s+([\u0590-\u05FF"״׳'-]{2,})/);
+        const m = val.match(/^(?:\s+|\s+[–—-]\s+)([\u0590-\u05FF"״׳'-]{2,})/);
         if (m) nextWord = m[1];
       }
     }
@@ -496,7 +496,7 @@
       const next = slot.nextSibling;
       if (!next || next.nodeType !== Node.TEXT_NODE) return false;
       const val = next.nodeValue || "";
-      if (/^\s+$/.test(val)) {
+      if (/^(?:\s+|\s+[–—-]\s+)$/.test(val)) {
         const nextSlot = next.nextSibling;
         if (
           !nextSlot ||
@@ -517,7 +517,7 @@
         chip.dataset.pos = "צירוף";
         return true;
       }
-      const m = val.match(/^(\s+)([\u0590-\u05FF"״׳'-]{2,})([\s\S]*)$/);
+      const m = val.match(/^(\s+|\s+[–—-]\s+)([\u0590-\u05FF"״׳'-]{2,})([\s\S]*)$/);
       if (!m) return false;
       next.nodeValue = m[3];
       const fullHe = `${slot.dataset.he} ${m[2]}`.trim();
@@ -533,7 +533,7 @@
       if (!prev || prev.nodeType !== Node.TEXT_NODE) return false;
       const val = prev.nodeValue || "";
       let absorbedHe = "";
-      if (/^\s+$/.test(val)) {
+      if (/^(?:\s+|\s+[–—-]\s+)$/.test(val)) {
         const prevSlot = prev.previousSibling;
         if (
           !prevSlot ||
@@ -548,7 +548,7 @@
         prev.remove();
         prevSlot.remove();
       } else {
-        const m = val.match(/^([\s\S]*?)([\u0590-\u05FF"״׳'-]{2,})(\s+)$/);
+        const m = val.match(/^([\s\S]*?)([\u0590-\u05FF"״׳'-]{2,})(\s+|\s+[–—-]\s+)$/);
         if (!m) return false;
         absorbedHe = m[2];
         prev.nodeValue = m[1];
@@ -603,8 +603,10 @@
                 ? `לחץ למקור בעברית (רמת המשפט: ${r.lvl})`
                 : `לחץ לתרגום (${r.lvl})`;
             }
-            chip.dataset.aiVerdict = isSentence ? "sentence" : r.verdict;
-            if (provider) chip.dataset.aiProvider = provider;
+            if (!r.missing) {
+              chip.dataset.aiVerdict = isSentence ? "sentence" : r.verdict;
+              if (provider) chip.dataset.aiProvider = provider;
+            }
           }
           setSlotState(slot, false);
         }
